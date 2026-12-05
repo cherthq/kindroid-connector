@@ -1,9 +1,52 @@
-# Kindroid connector: private runtime proof
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/chert-logo-white.png">
+    <img src="assets/chert-logo.png" alt="Chert" width="320">
+  </picture>
+</p>
+<p align="center"><sub><b>Kindroid connected</b> · call your Kin on FaceTime Audio</sub></p>
+
+# Kindroid connector
 
 The first implementation milestone is a dependency-free Node 22+ app and local
 receiver that test Kindroid's separate streaming return path. It is not the full
 FaceTime connector. No phone call, Chert grant, production deployment, or App Library
-installation is enabled here. The real subscriber-runtime proof remains pending.
+installation is enabled here. The live subscriber-runtime proof passed on 5 December
+2026; see [runtime proof results](docs/runtime-proof-results.md).
+
+## What this repository is for
+
+A Kindroid subscriber already talks to a Kin in text. This connector lets them call
+that same Kin from a verified iPhone over FaceTime Audio, and, with a separate opt-in,
+lets the Kin call them back. Every spoken turn goes to the Kin's main chat, so the Kin
+keeps its personality, its memory and the conversation, and the exchange shows up in
+the regular Kin chat.
+
+A small Kindroid App, installed in the subscriber's own Kindroid account, sends each
+turn to Kindroid and streams the reply back. The subscriber's Kindroid key stays in
+Kindroid's own service-token field and never reaches the connector. The connector
+carries the call, the transcription and the reply audio on a Chert line.
+
+This repository is built in milestones. Today it holds the private runtime proof: the
+Kindroid App, the proof receiver and the operator command line tool that showed pairing,
+main-chat replies, streamed phrases and native voice audio work in a real subscriber
+account. The FaceTime calling service, owner onboarding and callbacks come next; see
+[PLAN.md](PLAN.md) and [Chert integration](docs/chert-integration.md).
+
+## Set up
+
+**Planned owner setup** (not live yet):
+
+1. **Connect Chert.** Sign in or create a Chert account, verify your phone and pick a line.
+2. **Connect your Kin.** Open the calling app in Kindroid Apps (Safari on iPhone), choose
+   one Kin and approve its permissions. Your Kindroid key stays in Kindroid.
+3. **Try FaceTime Audio.** Choose **Call [Kin name]** or **Save contact**. **Let [Kin name]
+   call me** starts off and has quiet hours, a daily cap and a visible off switch.
+
+**Run the private runtime proof today:** check the code with `npm ci --ignore-scripts`
+and `npm run check`, then follow
+[Run a private subscriber experiment](#run-a-private-subscriber-experiment) below. It needs
+a participating Kindroid subscriber, a private HTTPS origin and synthetic prompts.
 
 ## What works locally
 
