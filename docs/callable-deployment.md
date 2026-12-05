@@ -104,3 +104,9 @@ sufficient reply audio; one logged a TTS error after a short partial response. D
 not use the successful repeat to claim stable speech quality. Repeatability and
 provider error behavior remain pilot acceptance items. A looser initial check that
 counted silence frames was discarded as invalid evidence.
+
+A native media loopback also passed and exited cleanly: one transcribed question,
+one adapter invocation, and 24,480 non-silent reply samples (peak 16,947). It played
+the earlier synthetic Kindroid MP3 through the real media pipeline. Its 1,577ms
+backend estimate excludes generating that cached MP3; it does not establish native
+Kindroid or handset latency. No phone dial or new Kindroid chat occurred.
