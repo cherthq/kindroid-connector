@@ -16,8 +16,10 @@ export async function readConfig(path = configPath()) {
 
 export function reportError(error) {
   // Do not print stack traces, request bodies, credentials or raw upstream messages.
+  // Operator usage errors are safe to show; otherwise a missing --reconciled hides its reason.
   const safe = new Set(['private_config_permissions', 'invalid_private_config', 'invalid_origin',
-    'invalid_request', 'proof_store_in_use', 'proof_store_unreadable', 'store_identity_changed']);
+    'invalid_request', 'proof_store_in_use', 'proof_store_unreadable', 'store_identity_changed',
+    'reconciliation_required', 'output_required', 'invalid_command']);
   console.error(safe.has(error.message) ? error.message : 'Proof command failed. Check configuration and the README.');
   process.exitCode = 1;
 }

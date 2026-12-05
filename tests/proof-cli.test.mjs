@@ -126,7 +126,8 @@ test('operator CLI requires explicit reconciliation before cancel', async (t) =>
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   t.after(async () => { server.closeAllConnections(); await new Promise((resolve) => server.close(resolve)); });
   const origin = `http://127.0.0.1:${server.address().port}`;
-  await assert.rejects(f.run('proof-run', ['cancel'], { PROOF_OPERATOR_ORIGIN: origin }));
+  await assert.rejects(f.run('proof-run', ['cancel'], { PROOF_OPERATOR_ORIGIN: origin }),
+    (error) => /reconciliation_required/.test(error.stderr));
   assert.equal(received.length, 0);
   await f.run('proof-run', ['cancel', '--reconciled'], { PROOF_OPERATOR_ORIGIN: origin });
   assert.deepEqual(received, [{ method: 'POST', path: '/operator/cancel', authorization: `Bearer ${f.config.operatorToken}` }]);
