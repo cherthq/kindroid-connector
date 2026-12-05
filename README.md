@@ -1,38 +1,43 @@
-# Kindroid connector: private runtime proof
+# FaceTime Audio for a Kindroid Kin
 
-The first implementation milestone is a dependency-free Node 22+ app and local
-receiver that test Kindroid's separate streaming return path. It is not the full
-FaceTime connector. No phone call, Chert grant, production deployment, or App Library
-installation is enabled here. The real subscriber-runtime proof remains pending.
+This connector pairs one subscriber Kin with a verified Chert phone and line. It
+supports inbound FaceTime Audio, streamed connector speech or native Kindroid
+speech, and separately opted-in callbacks from the owner or the Kin's app action.
+The account API key stays inside Kindroid's service-token field.
 
-## What works locally
+The private runtime proof passed; see [measured results](docs/runtime-proof-results.md).
+The callable service is implemented and under private acceptance testing. Physical
+iPhone calls, actual reply latency, proactive action selection, and iMessage unfurls
+must pass before general production enablement. A shared App Library listing is
+not approved or advertised.
 
-- Generate an Ed25519 identity and separate random operator/app credentials.
-- Generate a private installable Kindroid app with exact-host permissions and
-  service-bound token placeholders. The Kindroid account API key never reaches Chert.
-- Pair one installed app and one Kin; reject replacement or foreign bindings.
-- Sign short-lived turns, claim each durably before sending a user message, and
-  receive ordered, authenticated phrase callbacks while the reply streams.
-- Generate whole-reply native MP3 through `kin say --kin`, upload privately, and
-  download through an authenticated operator route. Native speech uses audio credits.
-- Fail closed on uncertain sends, restart, revocation, expired claims, conflicting
-  retries, and stale callbacks. There is no automatic chat resend or dial capability.
+## Run and validate
 
-Tests exercise the real app and receiver code with fake external services. They do
-not establish Kindroid runtime permissions, real speech quality, or FaceTime latency.
-See [validation](docs/validation.md), [protocol](docs/runtime-contract.md), and
-[Chert integration dependencies](docs/chert-integration.md).
-
-## Local checks
+Node 22+, PostgreSQL 16, and ffmpeg are required. The Docker image includes ffmpeg
+and the native speech/VAD dependencies. Keep one service replica.
 
 ```sh
-npm ci --ignore-scripts
+npm ci
 npm run check
+KINDROID_TEST_POSTGRES_BIN=/path/to/postgresql/bin npx vitest run tests/production-turn-postgres.test.ts
+npm run build
+npm run db:migrate
+npm start
 ```
 
-There are no runtime or development dependencies. `check` syntax-checks JavaScript
-and runs Node's test runner. CI checks Node 22 and 24. Tests make no external API
-calls and need no keys or subscription.
+Configure the fields in `.env.example` through the deployment secret store or the
+process environment; the service does not automatically load a `.env` file. Generate
+a random 32-byte base64 `SEAL_KEY` and a separate Chert client credential. The Chert
+control plane needs the matching Kindroid routes and reviewed additive migrations.
+Never configure a `kn_` account key on this server.
+
+`CALLS_ENABLED` and `OUTBOUND_ENABLED` default off. `PILOT_PROJECT_IDS` is an explicit
+allowlist. The database migration is a separate command; runtime startup checks the
+schema and obtains an exclusive database lease. Lost leases stop the process.
+
+See [deployment and acceptance](docs/callable-deployment.md),
+[Chert integration](docs/chert-integration.md), and [runtime protocol](docs/runtime-contract.md).
+The original proof commands below remain available for isolated provider experiments.
 
 ## Run a private subscriber experiment
 

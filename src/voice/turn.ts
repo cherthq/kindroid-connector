@@ -1,0 +1,31 @@
+import { ReadableStream } from 'node:stream/web';
+import { randomUUID } from 'node:crypto';
+import type { CallMetrics } from './metrics.js';
+import { speakable } from './speech.js';
+export type VoiceReply={type:'phrase';text:string}|{type:'audio';bytes:Buffer};
+export interface TurnOptions<F>{
+ reply(text:string,signal:AbortSignal):AsyncIterable<VoiceReply>;
+ flush:F;metrics:CallMetrics;settleMs?:number;onSend?():void;
+ native(bytes:Buffer):string;onResponse?():void;onError?():void;
+}
+/** The source continues reconciling upstream work after cancellation; playback stops immediately. */
+export function answerTurn<F>(text:string,options:TurnOptions<F>):ReadableStream<string|F>{
+ let open=true;let sent=false;let timer:ReturnType<typeof setTimeout>|undefined;const abort=new AbortController();
+ return new ReadableStream<string|F>({
+  start(controller){
+   const push=(v:string|F)=>{if(open)controller.enqueue(v);};
+   const send=async()=>{
+    if(!open)return;sent=true;options.onSend?.();options.metrics.turns++;const started=performance.now();
+    try{for await(const event of options.reply(text,abort.signal)){
+      if(!open)break;
+      if(event.type==='phrase'){const words=speakable(event.text);if(words){options.onResponse?.();push(words+' ');push(options.flush);}}
+      else {options.onResponse?.();push(options.native(event.bytes));push(options.flush);}
+     }options.metrics.addKindroid(performance.now()-started);
+    }catch{options.onError?.();options.metrics.kindroidErrors++;if(open){push('The reply could not be confirmed. Please reconnect after this call.');}}
+    finally{if(open){open=false;controller.close();}}
+   };
+   timer=setTimeout(()=>void send(),options.settleMs??350);
+  },cancel(){open=false;clearTimeout(timer);abort.abort();if(!sent)options.metrics.heldTurns++;}
+ });
+}
+export const nativeMarker=()=>`KINAUDIO${randomUUID().replaceAll('-','')}END`;

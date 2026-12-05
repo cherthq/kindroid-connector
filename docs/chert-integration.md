@@ -1,6 +1,6 @@
 # Chert integration dependency
 
-Status: proposed design, not deployed. The first milestone proves the Kindroid app runtime and authenticated return path without dialing. This document specifies the later Chert changes required for the private pilot.
+Status: implemented in the coordinated Chert Kindroid authorization branch; deployment and physical-device acceptance remain separate gates. The original runtime proof passed. This document records the design requirements against which the callable private pilot is validated.
 
 ## Verified starting point
 

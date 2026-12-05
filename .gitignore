@@ -8,3 +8,5 @@ app/config.json
 coverage/
 *.log
 .DS_Store
+dist/
+.venv/

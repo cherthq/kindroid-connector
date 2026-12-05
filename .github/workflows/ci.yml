@@ -1,4 +1,4 @@
-name: Check runtime proof
+name: Check callable connector
 on:
   push:
   pull_request:
@@ -15,5 +15,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node }}
-      - run: npm ci --ignore-scripts
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg postgresql-16
+      - run: npm ci --no-audit --no-fund
       - run: npm run check
+        env:
+          KINDROID_TEST_POSTGRES_BIN: /usr/lib/postgresql/16/bin

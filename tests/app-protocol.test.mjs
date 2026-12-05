@@ -19,6 +19,12 @@ test('accepts signed, scoped, expiring envelope and exact public config', () => 
   assert.deepEqual(verifyEnvelope(envelope(turn), options), turn);
 });
 
+test('accepts the relay opaque call ID contract while rejecting path injection', () => {
+  const opaque = { ...turn, callId: 'call_live-123' };
+  assert.deepEqual(verifyEnvelope(envelope(opaque), options), opaque);
+  assert.throws(() => verifyEnvelope(envelope({ ...turn, callId: '../another-call' }), options));
+});
+
 test('rejects altered signature, payload, extra fields and noncanonical encoding', () => {
   const signed = envelope(turn);
   assert.throws(() => verifyEnvelope({ ...signed, signature: 'A'.repeat(86) }, options));
