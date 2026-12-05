@@ -1,0 +1,15 @@
+{
+  "name": "kindroid-connector",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22.12" },
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "check": "node scripts/check.mjs && npm test",
+    "proof:init": "node scripts/proof-init.mjs",
+    "proof:start": "node src/proof/main.mjs",
+    "proof:run": "node scripts/proof-run.mjs",
+    "proof:bundle": "node scripts/proof-bundle.mjs"
+  }
+}
