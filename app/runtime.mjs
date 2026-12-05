@@ -108,8 +108,9 @@ async function executeTurn(turn, adapter, config) {
         if (turn.expiresAt <= adapter.now()) throw new Error('expired_turn');
         const text = phrases.join(' ');
         // The official CLI recognizes flags anywhere, including its first
-        // argument. Leading whitespace keeps an exact flag-like reply as text.
-        remotePath = (await adapter.kin(['say', text.startsWith('--') ? ` ${text}` : text, '--kin', config.kinId, '--out', outputFile])).trim();
+        // argument. Leading whitespace keeps an exact flag-like reply as text;
+        // guard a single dash too, since short flags such as -h also parse.
+        remotePath = (await adapter.kin(['say', text.startsWith('-') ? ` ${text}` : text, '--kin', config.kinId, '--out', outputFile])).trim();
         if (turn.expiresAt <= adapter.now()) throw new Error('expired_turn');
         const bytes = await adapter.readFile(outputFile);
         if (!bytes.length || bytes.length > AUDIO_LIMIT) throw new Error('invalid_audio_size');

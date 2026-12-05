@@ -203,6 +203,9 @@ test('native CLI receives flag-like generated words as literal speech text', asy
   const f = fixture({ voice: 'native', chunks: ['--audio'] });
   assert.deepEqual(await f.run(), { ok: true });
   assert.equal(f.commands.find(([command]) => command === 'say')[1], ' --audio');
+  const short = fixture({ voice: 'native', chunks: ['-h'] });
+  assert.deepEqual(await short.run(), { ok: true });
+  assert.equal(short.commands.find(([command]) => command === 'say')[1], ' -h');
 });
 
 test('user pairing persists random instance before registration and reuses it', async () => {
