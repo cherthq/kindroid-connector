@@ -82,6 +82,7 @@ export class SetupService {
     return this.control.cleanupCall(g.refresh, b.projectId, b.lineId, callId);
   }
   async startLogin(id: string) {
+    if(!this.pilotProjects.size)throw new Error("pilot_paused");
     await this.serial.run(id, async () => {
       const current = await this.store.get<Setup>("setups", id);
       if (
@@ -293,9 +294,9 @@ export class SetupService {
     await this.store.mutate<Binding>('bindings',id,c=>{c.status='disconnected';c.grant='';c.phone='';c.line='';delete c.pairing;delete c.connection;delete c.recovery;delete c.scope;return c;});
   }
   async status(id?:string):Promise<WebView>{
-    if(!id)return {step:'start'};const s=await this.store.get<Setup>('setups',id);if(!s||s.expiresAt<Date.now())return {step:'start'};
+    if(!id)return {step:'start',setupAvailable:this.pilotProjects.size>0,notice:this.pilotProjects.size?undefined:'pilot_paused'};const s=await this.store.get<Setup>('setups',id);if(!s||s.expiresAt<Date.now())return {step:'start',setupAvailable:this.pilotProjects.size>0,notice:this.pilotProjects.size?undefined:'pilot_paused'};
     if(s.login){const l=this.unpack<LoginStart>(id,'login',s.login);return {step:'signin',login:{url:l.verificationUrlComplete,code:l.userCode,expiresAt:(s.loginStartedAt??0)+l.expiresIn*1000}};}
-    if(!s.bindingId)return {step:'start'};const b=await this.store.get<Binding>('bindings',s.bindingId);if(!b)return {step:'start'};
+    if(!s.bindingId)return {step:'start',setupAvailable:this.pilotProjects.size>0,notice:this.pilotProjects.size?undefined:'pilot_paused'};const b=await this.store.get<Binding>('bindings',s.bindingId);if(!b)return {step:'start',setupAvailable:this.pilotProjects.size>0,notice:this.pilotProjects.size?undefined:'pilot_paused'};
     if(b.status==='disconnected')return {step:'disconnected'};
     const busy=(await this.store.openCalls<CallRecord>()).some(c=>c.bindingId===b.id);
     const common={projectName:b.projectName,line:this.seal.open(b.line,fieldAad(b.id,'line')),ownerLast4:this.seal.open(b.phone,fieldAad(b.id,'phone')).slice(-4),

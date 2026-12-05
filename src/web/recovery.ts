@@ -1,4 +1,5 @@
 const messages: Record<string, string> = {
+  pilot_paused: 'Preview only. New connections and calling are paused while phone acceptance testing is pending.',
   line_taken: 'This line already has a connector. Connect Chert again and choose another line.',
   line_occupied: 'This line already has a connector. Connect Chert again and choose another line.',
   line_busy: 'This line is handling a call. Wait for it to finish, then try again.',

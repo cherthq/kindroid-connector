@@ -12,6 +12,7 @@ import { recoveryMessage } from './recovery.js';
 export interface WebView {
   step: 'start' | 'signin' | 'kin' | 'pair' | 'ready' | 'disconnecting' | 'disconnected';
   notice?: string;
+  setupAvailable?: boolean;
   login?: { url: string; code: string; expiresAt: number };
   projectName?: string;
   line?: string;
