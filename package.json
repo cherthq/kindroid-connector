@@ -46,5 +46,14 @@
   },
   "allowScripts": {
     "onnxruntime-node@1.24.3": true
+  },
+  "overrides": {
+    "onnxruntime-node": {
+      "adm-zip": "0.6.1"
+    },
+    "@livekit/throws-transformer": {
+      "glob": "14.0.6"
+    },
+    "minimatch": "11.0.10"
   }
 }
