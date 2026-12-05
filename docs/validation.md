@@ -35,7 +35,23 @@ local script test, not a validation of the real Kindroid panel bridge or layout.
 The checks include a 4,000,000-byte audio upload and retaining only the latest
 experiment's audio. Fake MP3 fixtures test transport/access rules, not decoding or
 audible quality.
-Real Kindroid runtime and physical-device scenarios below have not been run.
+The [2026-12-05 live runtime proof](runtime-proof-results.md) now records successful
+real-app pairing, two completed main-chat phrase-return turns, and a completed
+native MP3 generation/return turn with full decoding. The regular Kin chat UI
+showed all three synthetic prompts and their replies once; a follow-up recalled
+an earlier detail. Repeating the initial operator request with its original
+idempotency key returned the existing turn without duplicating the chat exchange.
+This did not replay the app webhook. `npm run check` was rerun and passed all 61
+automated tests, with zero failures or skips. Native listening and credit use,
+controlled streaming timing, live app-webhook replay, and physical-device
+scenarios remain pending. Receiver callback timings are not audible FaceTime
+latency.
+
+The live session ended with all three turns complete, successful receiver
+revocation, and rejection of a new operator turn with `pairing_revoked`. The
+private receiver and temporary tunnel were stopped and encrypted state preserved.
+This verifies receiver-side cleanup, not app removal or signed-webhook replay
+after revocation; see the linked evidence record for those boundaries.
 
 Before extending this proof to calling, add race tests for duplicate actions,
 concurrent workers, process restarts around dispatch, opt-out immediately before
