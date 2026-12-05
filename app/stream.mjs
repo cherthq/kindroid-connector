@@ -28,7 +28,9 @@ export async function* phrasesFromStream(body, { maxCharacters = 50_000, phraseC
     const safe = pending.slice(0, pending.length - markerSuffixLength(pending));
     // A punctuation boundary followed by whitespace avoids splitting decimals.
     let end = safe.search(/[.!?]["'”’)]*\s/u);
-    if (end >= 0) {
+    // Cap phrases by length even when a long sentence arrives in one chunk, so
+    // phrase size never depends on upstream chunking or exceeds the receiver limit.
+    if (end >= 0 && end < phraseCharacters) {
       end += safe.slice(end).match(/^[.!?]["'”’)]*\s/u)[0].length;
     } else if (safe.length > phraseCharacters) {
       end = safe.lastIndexOf(' ', phraseCharacters);

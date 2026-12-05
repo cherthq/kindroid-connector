@@ -42,6 +42,14 @@ test('long unpunctuated text is segmented at word boundaries', async () => {
   assert.ok(phrases.length > 1);
 });
 
+test('a long sentence in one chunk splits the same as when streamed', async () => {
+  const sentence = `${Array.from({ length: 2000 }, () => 'word').join(' ')}. Next.`;
+  const whole = await collect([sentence]);
+  const streamed = await collect(sentence.match(/.{1,20}/gs));
+  assert.ok(whole.every((phrase) => phrase.length <= 240));
+  assert.deepEqual(whole, streamed);
+});
+
 test('unbroken text stays within phrase bounds without breaking UTF-16 pairs', async () => {
   const text = '🌻'.repeat(1000);
   const phrases = await collect([text], { phraseCharacters: 61 });
