@@ -1,8 +1,7 @@
 # Phone-backed demo identity and account linking
 
 Implementation reviewed December 5, 2026 (Eastern). The runtime and guest
-backend are implemented and undergoing release validation; the phone release is
-not yet deployed. This document does not establish physical-device acceptance.
+backend are deployed; live HTTP and browser setup checks pass. This document does not establish physical-device acceptance.
 
 ## What Kindroid can establish
 
@@ -52,7 +51,7 @@ shared Kin conversation.
 `DEMO_PHONE_ENABLED=true` enables the separate phone-demo runtime; it defaults
 to false and requires the fixed demo configuration. Customer call controls remain
 independent. Chert also requires its demo flag and configured sponsored project,
-line and connector. A reviewed sponsorship is prepared, not yet applied: a new
+line and connector. A reviewed sponsorship has been applied: a separate
 company project with 1,500 call seconds and 100 outbound messages, expiring after
 seven days with no renewal. It uses existing allowance accounting and creates
 neither a trial nor a paid subscription.
@@ -102,7 +101,7 @@ or database checks.
 
 ## Automated implementation evidence
 
-The December 5 runtime check passed 349 tests (70 proof and 273 runtime), with no
+The December 5 runtime check passed 350 tests (70 proof and 280 runtime), with no
 skips, including nine real PostgreSQL checks; type checking, build and syntax
 checks passed. Independent focused cases cover delayed cancellation, admission
 during shutdown, message/call replay conflicts, foreign enrollment scope, guest

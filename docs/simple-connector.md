@@ -24,14 +24,14 @@ trial account is created to evade eligibility limits.
 See [Kindroid API documentation](https://kindroid.ai/v2/docs/api-documentation/)
 and the [official Apps coding guide](https://downloads.kinusercontent.com/workshop/GUIDE.md).
 
-The unified public demo page and phone transport are implemented but the phone
-release is not yet deployed. Phone-backed guests use an owner-sponsored project
+The unified public demo page and phone transport are deployed. Phone-backed guests use an owner-sponsored project
 and a verified phone route without creating customer accounts or asking visitors
 to sign in to Chert. “Continue with Chert” remains only in the private customer
 account path. See [the guest identity and phone design](phone-guest-design.md) for
-the boundary and remaining acceptance work. The prepared sponsorship provides
+the boundary and remaining acceptance work. The applied sponsorship provides
 1,500 call seconds and 100 outbound messages for seven days with no renewal; it
-has not yet been applied. No live phone acceptance is claimed by this note.
+uses a separate company allocation. No live phone acceptance is claimed by this
+note; see [the deployment receipt](deployment-receipt.md) for live setup evidence.
 
 ## Credentials and providers
 

@@ -1,4 +1,92 @@
-# Shared demo and hello-code messaging release — December 5–6, 2026
+# Unified guest phone demo release — December 5, 2026
+
+The owner explicitly requested the existing test Kin's shared conversation over
+iMessage and FaceTime Audio, without a Chert sign-in for visitors. The root page
+now combines phone onboarding, inline browser chat and expandable personal-Kin
+setup. `/demo` redirects to `/#demo`.
+
+- Runtime source: `497f489fefe5f541e834d89a2463c1b0402a84a3`, pushed; Node 22/24 CI
+  passed (run `47610593042`).
+- Production: https://connector-production-e16ff86e.up.railway.app/
+- Railway deployment: `d3adc625-c01a-446b-8b4c-e33ad9663f2c`.
+- Flags: setup, messaging, shared demo and `DEMO_PHONE_ENABLED=true`. General
+  customer `CALLS_ENABLED=false`, `OUTBOUND_ENABLED=false`, empty pilot allowlist.
+- The previous holder was stopped before replacement; PostgreSQL remains schema 2.
+- All 350 local checks passed without skips: 70 proof tests and 280 Vitest tests,
+  including nine isolated real PostgreSQL checks. Syntax, typecheck and build passed.
+- Guest phone verification, scoped message/call authorization, independent holder
+  ownership, uncertain-turn handling, replay/cancellation, durable shared provider
+  budgets and browser capability isolation have regression coverage.
+- Shared provider requests are capped at six per minute and 60 per daily window
+  across browser, iMessage and calls. Calls reserve the shared conversation.
+- The browser retains its pending hello phrase across polling and offers an End
+  demo session button. Call Kin appears enabled only after phone verification,
+  server/relay readiness and an available Kin conversation. No guest capability is
+  returned to the browser; it stays encrypted in the server store.
+
+## Backend and finite allocation
+
+The Chert backend is source `56b8ab4eee7d32e5fb8a3b54dbe449981daa3421`, combining
+the guest demo with the independently deployed owner CLI messaging change. The
+initial demo deployment passed its public smoke checks, then a concurrent release
+replaced its routes. The connector's actual-client preflight caught the resulting
+404 before its old runtime was stopped. The combined release preserves the peer
+release's four executable files byte-for-byte.
+
+- Backend deployment: `dpl_EpEiUMZzpWf7c3S2DffonQqhz4gk` at https://app.chert.dev.
+- Additive migration: `20261206044334_kindroid_guest_demo`, SHA-256
+  `d0f6b96a1b2a6c0677a7e69f0e67ca41e67c0c811f6505be8df0368a34aa1c7b`.
+- All four new tables enforce RLS and deny browser table/function privileges;
+  existing shared ingress and relay behavior was preserved.
+- A separate company-sponsored allocation supplies 1,500 call seconds and 100
+  outgoing messages with a seven-day expiry. It is fixed and nonrenewing: no
+  subscription, repeat trial or other customer's credits were used.
+- Per verified phone: 20 demo replies and two demo calls per day; maximum call
+  duration 120 seconds. Guest authorization is rechecked during calls.
+- Database `facetime_kindroid_demos.enabled=false` revokes guest work;
+  `calls_enabled=false` pauses demo calling. Environment creation flags alone do
+  not revoke existing sessions.
+- Backend validation: 4,064 default tests passed, 1,442 environment-dependent
+  skips; 53 isolated PostgreSQL compatibility checks on the guest release and
+  final guest PostgreSQL rerun 10/10. Typecheck, lint, build and hygiene passed.
+
+## Live validation and remaining limits
+
+Railway reports SUCCESS. The real compiled client received valid HTTP 200 identity,
+fixed-line and allowance responses from the public Chert host. Startup logs showed
+server_started and relay_active at connection generation 1, with no demo startup
+failure. Health/readiness returned HTTP 200. The previous holder was stopped.
+
+Production HTTP checks passed for the unified page, guest creation without a
+Chert login, stable hello phrase/line after polling, no call before verification,
+session end, and no capability leakage. Foreign Origin rejects 403; arbitrary
+session/phone input rejects 400. Chrome exercised real guest start/check/end,
+observed the correct iMessage link and disabled Call Kin before verification,
+and checked the 390-pixel mobile layout with no JavaScript errors. No physical
+message or call was sent by these checks. The owner has been asked to perform the
+iPhone text-and-audio test; no answer is claimed here.
+
+The backend passed 15 guest and ten existing-onboarding public-host smokes after
+the combined promotion. The root client's separate preflight then exposed the
+raw line endpoint's missing video entitlement projection. A narrowly scoped demo
+client fix accepts that documented raw capability shape while forcing video
+disabled; the normal customer parser is unchanged. A regression test and the full
+350-check run passed before the final runtime was deployed.
+
+The demo uses the owner's shared test Kin, so visitors affect that conversation.
+Kindroid's documented API does not supply an OAuth identity or verified email
+handoff. This guest demo therefore uses proof of phone possession and does not
+create a visitor Chert account. Personal-Kin setup still uses the existing Chert
+sign-in/private-App flow; its replacement with independent email/phone onboarding
+is not implemented in this release. Absence of Kindroid OAuth does not itself
+require Chert sign-in.
+
+Production voice remains OpenAI; the supplied ElevenLabs key lacks the required
+`text_to_speech` permission. Tavus video remains Coming soon. Physical hello text,
+actual iMessage response and audible FaceTime quality/latency still require the
+owner's iPhone test. API and automated checks do not substitute for that test.
+
+# Historical browser demo and hello-code messaging release — December 5–6, 2026
 
 The owner authorized the simpler connector and explicitly selected the existing
 test Kin's shared conversation for the public demo. Setup, messaging and the demo
@@ -67,9 +155,10 @@ deterministic regressions, not reproduced by signing the owner out in production
 
 ## Limits of this release
 
-Kindroid does not document OAuth/OIDC or a verified-email assertion, so verified
-Chert sign-in remains necessary; the connector does not silently link accounts
-from a claimed Kindroid email. Customer private-App pairing also remains. Tavus
+This historical release retained Chert sign-in because Kindroid does not document
+a verified-email handoff. That was an implementation choice, not an inherent
+requirement; the current guest demo above removes it without trusting a claimed
+Kindroid email. Customer private-App pairing also remains. Tavus
 video is visibly “Coming soon”. Physical hello-code onboarding, real end-to-end
 iMessage delivery, FaceTime audio quality/latency, and ElevenLabs synthesis with
 a permitted key remain unverified. No App Library approval or released calling
