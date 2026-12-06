@@ -5,14 +5,15 @@ iMessage and FaceTime Audio, without a Chert sign-in for visitors. The root page
 now combines phone onboarding, inline browser chat and expandable personal-Kin
 setup. `/demo` redirects to `/#demo`.
 
-- Runtime source: `71e7dabc6882807bbc2b711eb55e7acb7acefa23`, pushed; local checks
-  and Node 22/24 CI pass (run `47614523767`).
+- Runtime source: `20156c59c259f70725dabf2127f97acfecc19f3a`, pushed; local checks
+  and Node 22/24 CI pass (run `47615947237`).
 - Production: https://connector-production-e16ff86e.up.railway.app/
-- Railway deployment: `eb944886-da0d-4887-87c7-dd2665469730`, SUCCESS.
+- Railway deployment: `45baeda9-6524-458f-9283-0145a0cbeeb7`, SUCCESS;
+  `VOICE_STT_STREAMING=true`, relay generation 10.
 - Flags: setup, messaging, shared demo and `DEMO_PHONE_ENABLED=true`. General
   customer `CALLS_ENABLED=false`, `OUTBOUND_ENABLED=false`, empty pilot allowlist.
 - The previous holder was stopped before replacement; PostgreSQL remains schema 2.
-- All 363 local checks passed without skips: 70 proof tests and 293 Vitest tests,
+- All 375 local checks passed without skips: 70 proof tests and 305 Vitest tests,
   including nine isolated real PostgreSQL checks. Syntax, typecheck and build passed.
 - Guest phone verification, scoped message/call authorization, independent holder
   ownership, uncertain-turn handling, replay/cancellation, durable shared provider
@@ -218,6 +219,75 @@ without demo-admission records. Quota refusal is consistent with the exhausted
 cap and absent permit then, but their exact authorization refusal reason was not
 persisted; it is an inference, unlike the observed readiness change above.
 
+## Healthy conversation and realtime transcription — December 6
+
+A subsequent physical call at 05:58:46 UTC answered at 05:58:49, reached bridge
+readiness at 05:58:57, and ended remotely with cleanup complete at 05:59:23.
+It used 34 seconds and consumed the supervised permit. Native return capture was
+healthy: raw peak 0.672407, post/published peak 0.672412 and 954,368 published
+frames. No native configuration change occurred between the silent and healthy
+calls. The device used is not established by the backend record.
+
+The runtime handled four turns with zero Kindroid errors. Estimated reply audio
+latency was 3,863 ms median and 4,312 ms maximum. These are connector estimates,
+not acoustic measurements at the caller's device. Existing Kindroid duration
+metrics measured the entire response stream (median 2,338 ms), not first-token
+latency, and must not be treated as an additive phase breakdown.
+
+The owner asked why latency was high despite streaming. Kindroid requests used
+`stream:true` and speech synthesis played arriving audio, but production omitted
+`sttStreaming`, explicitly selecting batch transcription. Runtime source
+`20156c59c259f70725dabf2127f97acfecc19f3a` adds `VOICE_STT_STREAMING` service
+wiring and enables realtime transcription through the existing local Silero VAD,
+with OpenAI server turn detection disabled. The flag defaults false for rollback;
+production is configured true. Finalized-message safeguards, 1,200 ms minimum
+endpointing and the 350 ms pre-send settle delay remain intact. Kindroid still
+supplies the conversation; this is not a replacement speech-to-speech model.
+
+All 375 local checks passed (70 proof, 305 runtime), including nine actual
+PostgreSQL checks, plus typecheck/build. Live isolated tests used the current
+production voice session, actual realtime STT/TTS and a synthetic reply adapter.
+Both a single question and two clauses separated by 610 ms yielded exactly one
+adapter request containing the expected speech and received audible reply frames.
+Estimated reply times were 2,380 ms and 2,148 ms respectively; no real Kindroid
+request or phone call was made. These samples validate operation, not a measured
+production speedup versus the earlier 2,321 ms synthetic batch sample.
+
+New numeric-only metrics distinguish adapter invocation to first usable Kindroid
+response from stream completion. They include any adapter queue wait and are not
+raw provider token timing. Independent review checked timing semantics and log
+privacy; no conversation content was added to logs.
+
+## Daily call-count limit removed — December 6
+
+The owner explicitly requested removal of the call limit after the exhausted
+public attempt quota blocked testing. The two-calls-per-phone-per-day gate was
+removed from both readiness and admission by backend source
+`a8c8f15dc27933b21469980a894cf7b6d7b0cb8a`, committed and pushed. Migration
+`20261206060009_kindroid_remove_daily_call_cap`, applied SHA-256
+`8d353897b68dbaccb6b09ce334c869602491fb8e45025da18a02409b4a7bf78b`.
+Readiness is true for the existing verified guest despite four retained admissions.
+The historical four admissions, one failed-call credit and one consumed supervised
+permit remain unchanged; exception issuance privileges are retired. Authentication,
+current phone/route proof, exclusive line ownership and funding admission remain.
+The financial ledger digest and shared financial-admission function were verified
+unchanged. At application, 1,404 funded call seconds remained. The separate
+120-second maximum per call and guest expiry still apply.
+
+All 28 focused actual PostgreSQL checks passed, including five new policy tests
+independently rerun by the reviewer. They exercise five sequential real incoming
+registrations with normal cleanup, plus authorization, funding and concurrent
+line guards. The default backend suite passed 4,064 tests with 1,460
+environment-dependent skips; typecheck, lint, docs and hygiene passed.
+
+The realtime runtime replaced its holder only after an idle-line check and started
+at 06:04:26 UTC. Node 22/24 CI passed. An HTTP smoke during startup received 502;
+a repeat after server readiness passed health/readiness, isolated guest
+start/poll/end, capability isolation and invalid Origin/identity checks. Production
+configuration was read back as `VOICE_STT_STREAMING=true`. No post-change physical
+latency improvement is asserted; the owner can now retry without daily-count or
+special-permit gates while their current phone proof and funding remain valid.
+
 ## Backend and finite allocation
 
 The Chert backend is source `56b8ab4eee7d32e5fb8a3b54dbe449981daa3421`, combining
@@ -235,8 +305,9 @@ release's four executable files byte-for-byte.
 - A separate company-sponsored allocation supplies 1,500 call seconds and 100
   outgoing messages with a seven-day expiry. It is fixed and nonrenewing: no
   subscription, repeat trial or other customer's credits were used.
-- Per verified phone: 20 demo replies and two demo calls per day; maximum call
-  duration 120 seconds. Guest authorization is rechecked during calls.
+- Per verified phone: 20 demo replies per day; the daily call-count cap has been
+  removed. Maximum call duration remains 120 seconds. Guest authorization is
+  rechecked during calls.
 - Database `facetime_kindroid_demos.enabled=false` revokes guest work;
   `calls_enabled=false` pauses demo calling. Environment creation flags alone do
   not revoke existing sessions.
