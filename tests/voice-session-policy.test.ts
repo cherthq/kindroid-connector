@@ -14,7 +14,7 @@ vi.mock('@livekit/agents',async importOriginal=>{const real=await importOriginal
 }}};});
 afterEach(()=>{vi.restoreAllMocks();vi.useRealTimers();});
 describe('production speech policy',()=>{
- it('joins and greets silently with no synthetic TTS requests, even if a notice is requested',async()=>{
+ it('joins and greets with one word-free chime and no synthetic TTS requests, even if a notice is requested',async()=>{
   mocks.say.mockClear();mocks.start.mockClear();
   const synthesize=vi.spyOn(StreamingSpeech.prototype,'synthesize');
   const runner=new LiveKitVoice({openaiApiKey:'test-key',sttModel:'gpt-4o-mini-transcribe',ttsModel:'gpt-4o-mini-tts',ttsVoice:'coral',thinkingCueMs:1,endpointDelayMs:900,turnSettleMs:100},silentLogger);
@@ -22,7 +22,9 @@ describe('production speech policy',()=>{
   try {
    call.greet();call.notice('This connector line must never be synthesized.');await call.joined;await vi.waitFor(()=>expect(mocks.start).toHaveBeenCalledOnce());
    call.greet();call.notice('Another status.');
-   expect(synthesize).not.toHaveBeenCalled();expect(mocks.say).not.toHaveBeenCalled();
+   // The chime is pre-made audio with no words, so the Mac hears agent audio before the caller speaks.
+   expect(synthesize).not.toHaveBeenCalled();expect(mocks.say).toHaveBeenCalledOnce();
+   expect(mocks.say).toHaveBeenCalledWith('',expect.objectContaining({audio:expect.anything(),addToChatCtx:false,allowInterruptions:true}));
    expect(mocks.sessionSettings).toHaveBeenLastCalledWith(expect.objectContaining({turnHandling:expect.objectContaining({turnDetection:'vad',endpointing:{minDelay:900,maxDelay:3000},preemptiveGeneration:{enabled:false}})}));
    expect(call.metrics()).toMatchObject({turns:0,notices:0});
   } finally {await call.end('test_finished');await runner.close();}
