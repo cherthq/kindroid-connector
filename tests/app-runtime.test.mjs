@@ -72,7 +72,7 @@ test('main-chat streaming round trip claims before one send and emits ordered ph
     assert.equal(init.headers.authorization, url.startsWith(f.config.connectorOrigin) ? 'Bearer {{secret:chert}}' : 'Bearer {{secret:kindroid}}');
   }
   assert.ok(f.removed.includes('inbox/one.json'));
-  assert.deepEqual(f.commands.at(-1), ['end', 'Chert proof completed.']);
+  assert.deepEqual(f.commands.at(-1), ['end', 'Chert request completed.']);
 });
 
 test('queued duplicate signed delivery is claimed once and cleaned twice', async () => {

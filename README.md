@@ -4,78 +4,73 @@
     <img src="assets/chert-logo.png" alt="Chert" width="320">
   </picture>
 </p>
-<p align="center"><sub><b>Kindroid connected</b> · call your Kin on FaceTime Audio</sub></p>
+<p align="center"><sub><b>Kindroid connected</b> · message and call your Kin</sub></p>
 
-# Kindroid connector
+# Message and call your Kindroid Kin
 
-The first implementation milestone is a dependency-free Node 22+ app and local
-receiver that test Kindroid's separate streaming return path. It is not the full
-FaceTime connector. No phone call, Chert grant, production deployment, or App Library
-installation is enabled here. The live subscriber-runtime proof passed on 5 December
-2026; see [runtime proof results](docs/runtime-proof-results.md).
+This connector pairs one subscriber Kin with a verified Chert phone and line. It
+supports inbound FaceTime Audio, streamed connector speech or native Kindroid
+speech, and separately opted-in callbacks from the owner or the Kin's app action.
+Customer account keys stay inside Kindroid's service-token field. The owner-authorized
+public demo uses a separate server-held key pinned to Gary's existing test Kin.
 
 ## What this repository is for
 
-A Kindroid subscriber already talks to a Kin in text. This connector lets them call
-that same Kin from a verified iPhone over FaceTime Audio, and, with a separate opt-in,
-lets the Kin call them back. Every spoken turn goes to the Kin's main chat, so the Kin
-keeps its personality, its memory and the conversation, and the exchange shows up in
-the regular Kin chat.
-
-A small Kindroid App, installed in the subscriber's own Kindroid account, sends each
-turn to Kindroid and streams the reply back. The subscriber's Kindroid key stays in
-Kindroid's own service-token field and never reaches the connector. The connector
-carries the call, the transcription and the reply audio on a Chert line.
-
-This repository is built in milestones. Today it holds the private runtime proof: the
-Kindroid App, the proof receiver and the operator command line tool that showed pairing,
-main-chat replies, streamed phrases and native voice audio work in a real subscriber
-account. The FaceTime calling service, owner onboarding and callbacks come next; see
-[PLAN.md](PLAN.md) and [Chert integration](docs/chert-integration.md).
+The connector carries messages, calls, transcription and reply audio on a Chert
+line. Kindroid generates the dialogue, retaining the selected Kin's personality,
+memory and shared conversation. The subscriber's private Kindroid App sends turns
+to Kindroid and streams replies back; its service-token key stays inside Kindroid.
 
 ## Set up
 
-**Planned owner setup** (not live yet):
+**Try the shared demo:** open the [live connector](https://connector-production-e16ff86e.up.railway.app/),
+get a hello code, copy and send it through iMessage, then use **Call Kin** after
+verification. No Chert account is needed for this shared demo. Messages use Gary's
+existing test Kin and shared conversation; don't send private information.
 
-1. **Connect Chert.** Sign in or create a Chert account, verify your phone and pick a line.
-2. **Connect your Kin.** Open the calling app in Kindroid Apps (Safari on iPhone), choose
-   one Kin and approve its permissions. Your Kindroid key stays in Kindroid.
-3. **Try FaceTime Audio.** Choose **Call [Kin name]** or **Save contact**. **Let [Kin name]
-   call me** starts off and has quiet hours, a daily cap and a visible off switch.
+**Connect your own Kin:** expand personal setup on the same page, connect Chert,
+verify your phone and select an eligible line, then pair the private calling app
+in Kindroid Apps. Customer calls remain pilot-gated. Callbacks are a separate
+opt-in and remain disabled in the current production configuration.
 
-**Run the private runtime proof today:** check the code with `npm ci --ignore-scripts`
-and `npm run check`, then follow
-[Run a private subscriber experiment](#run-a-private-subscriber-experiment) below. It needs
-a participating Kindroid subscriber, a private HTTPS origin and synthetic prompts.
 
-## What works locally
+The private runtime proof passed; see [measured results](docs/runtime-proof-results.md).
+The callable service is implemented and under private acceptance testing. Physical
+iPhone calls, actual reply latency, proactive action selection, and iMessage unfurls
+must pass before general production enablement. A shared App Library listing is
+not approved or advertised.
 
-- Generate an Ed25519 identity and separate random operator/app credentials.
-- Generate a private installable Kindroid app with exact-host permissions and
-  service-bound token placeholders. The Kindroid account API key never reaches Chert.
-- Pair one installed app and one Kin; reject replacement or foreign bindings.
-- Sign short-lived turns, claim each durably before sending a user message, and
-  receive ordered, authenticated phrase callbacks while the reply streams.
-- Generate whole-reply native MP3 through `kin say --kin`, upload privately, and
-  download through an authenticated operator route. Native speech uses audio credits.
-- Fail closed on uncertain sends, restart, revocation, expired claims, conflicting
-  retries, and stale callbacks. There is no automatic chat resend or dial capability.
+## Run and validate
 
-Tests exercise the real app and receiver code with fake external services. They do
-not establish Kindroid runtime permissions, real speech quality, or FaceTime latency.
-See [validation](docs/validation.md), [protocol](docs/runtime-contract.md), and
-[Chert integration dependencies](docs/chert-integration.md).
-
-## Local checks
+Node 22+, PostgreSQL 16, and ffmpeg are required. The Docker image includes ffmpeg
+and the native speech/VAD dependencies. Keep one service replica.
 
 ```sh
-npm ci --ignore-scripts
+npm ci
 npm run check
+KINDROID_TEST_POSTGRES_BIN=/path/to/postgresql/bin npx vitest run tests/production-turn-postgres.test.ts
+npm run build
+npm run db:migrate
+npm start
 ```
 
-There are no runtime or development dependencies. `check` syntax-checks JavaScript
-and runs Node's test runner. CI checks Node 22 and 24. Tests make no external API
-calls and need no keys or subscription.
+Configure the fields in `.env.example` through the deployment secret store or the
+process environment; the service does not automatically load a `.env` file. Generate
+a random 32-byte base64 `SEAL_KEY` and a separate Chert client credential. The Chert
+control plane needs the matching Kindroid routes and reviewed additive migrations.
+Never configure customer `kn_` keys on this server. `KINDROID_DEMO_API_KEY` is reserved
+for the owner-authorized shared demo and is never exposed through a public endpoint.
+
+`SETUP_ENABLED`, `CALLS_ENABLED`, and `OUTBOUND_ENABLED` default off. Public setup
+can be opened with `SETUP_ENABLED=true` while calls remain paused. `PILOT_PROJECT_IDS` is an explicit
+call allowlist even when public setup is open; an empty list permits no calls.
+The database migration is a separate command; runtime startup checks the
+schema and obtains an exclusive database lease. Lost leases stop the process.
+
+See [simpler onboarding, messaging and demo](docs/simple-connector.md),
+[deployment and acceptance](docs/callable-deployment.md),
+[Chert integration](docs/chert-integration.md), and [runtime protocol](docs/runtime-contract.md).
+The original proof commands below remain available for isolated provider experiments.
 
 ## Run a private subscriber experiment
 

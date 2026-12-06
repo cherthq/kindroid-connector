@@ -175,3 +175,34 @@ Kin chat, confirms app processing is no longer active, and explicitly cancels th
 uncertain operation. Expiry alone does not clear this block after a turn was
 claimed. Reuse an existing idempotency key to inspect/recover an operation rather
 than inventing a new key to retry its message.
+
+
+## Runtime message recovery
+
+A successful HTTP response is not proof that a phone message arrived. Only Chert's
+`sent` receipt advances the inbox cursor. Unknown delivery, an ambiguous Kin send,
+or a failed/oversized reply pauses that binding's message queue with its sealed
+content retained. No reply is truncated or automatically resent under a new key.
+
+Stop the connector before recovery; the command must acquire its exclusive
+PostgreSQL lease. Inspect the actual Kin chat and the Chert/phone delivery record,
+confirm no upstream operation is still active, and preserve the recorded message
+and outbound receipt IDs. After building, run:
+
+```sh
+npm run message:reconcile -- --binding UUID --message UUID --action skip --history-reviewed --delivery-reviewed
+```
+
+`skip` deliberately advances past this message without sending it. Use
+`--action confirm-delivered` only when the matching reply was actually delivered;
+it requires the stored outbound receipt ID or an explicitly reviewed
+`--outbound-id UUID`. A conflicting receipt is rejected. Both actions atomically
+record the decision and timestamp, advance that message's cursor, clear its
+pending pointer, and erase the job's sealed text/reply and its matching turn reply
+while retaining receipt identity and the turn tombstone. Neither action calls Kindroid or sends a phone message.
+
+An expired uncertain Kin turn is reconciled first; active or unexpired uncertain
+turns, missing terminal turn records, changed pairings, another active turn, and
+active calls are refused. Ordinary `turn:reconcile` alone does not resolve a
+message job. Recheck the operator result before restarting the connector. No
+physical iPhone delivery or recovery acceptance is implied by automated tests.

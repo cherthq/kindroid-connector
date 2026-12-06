@@ -1,11 +1,17 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { phrasesFromStream } from './stream.mjs';
 import { UUID, validateConfig, validateWebhookUrl, verifyEnvelope } from './protocol.mjs';
 
 const INSTANCE_FILE = 'chert-instance.json';
+const PAIRING_FILE = 'chert-pairing.json';
 const INBOX = /^inbox\/[A-Za-z0-9_.-]+\.json$/;
 const AUDIO_LIMIT = 4 * 1024 * 1024;
+const PREVIEW_FILE = 'native-preview.json';
+const PREVIEW_TEXT = 'Hello. This is a sample of the voice you will hear when native Kin voice is selected for your Chert calls.';
+function safeMediaPath(path) {
+  return typeof path === 'string' && /^media\/[A-Za-z0-9_./-]+\.mp3$/.test(path) && !path.split('/').includes('..');
+}
 
 export function parseFileList(output) {
   return output.trim() ? output.trim().split('\n').map((line) => {
@@ -141,6 +147,8 @@ function deliveryEnvelope(raw) {
 
 export async function runApp(trigger, { config, adapter }) {
   let failed = false;
+  let successSummary = 'Chert request completed.';
+  let failureSummary = 'Chert request could not complete.';
   try {
     validateConfig(config);
     if (trigger?.trigger === 'action' && trigger.action === 'pair') {
@@ -150,6 +158,67 @@ export async function runApp(trigger, { config, adapter }) {
       const webhookUrl = validateWebhookUrl((await adapter.kin(['address', 'turns'])).trim());
       const result = await post(adapter, config, '/v1/apps/register', { appInstanceId, kinId: config.kinId, webhookUrl });
       if (result.ok !== true || result.bindingId !== config.bindingId) throw new Error('invalid_registration');
+      if (Number.isSafeInteger(result.generation) && result.generation > 0) {
+        await adapter.kin(['files', 'put', PAIRING_FILE], JSON.stringify({ bindingId: config.bindingId, generation: result.generation }));
+      }
+    } else if (trigger?.trigger === 'action' && trigger.action === 'preview_native_voice') {
+      failureSummary = 'The native voice sample could not be generated. Audio credits may have been used. No chat message was sent.';
+      if (trigger.group || (trigger.kin && trigger.kin !== config.kinId) || !trigger.input || Object.keys(trigger.input).length !== 0) throw new Error('wrong_context');
+      await attachedKin(adapter, config);
+      let previous;
+      try { previous = JSON.parse(await adapter.kin(['files', 'get', PREVIEW_FILE])); } catch { /* first preview has no prior file */ }
+      // Fixed text only: a preview must neither mutate main chat nor synthesize
+      // text supplied by a remote caller. The button explicitly discloses cost.
+      const path = (await adapter.kin(['say', PREVIEW_TEXT, '--kin', config.kinId])).trim();
+      if (!safeMediaPath(path)) throw new Error('invalid_preview_path');
+      const saved = parseFileList(await adapter.kin(['files', 'ls', 'media'])).find(file => file.path === path);
+      if (!saved || saved.size < 3 || saved.size > AUDIO_LIMIT) {
+        await adapter.kin(['files', 'rm', path]).catch(() => {});
+        throw new Error('invalid_preview_size');
+      }
+      await adapter.kin(['files', 'put', PREVIEW_FILE], JSON.stringify({ path, kinId: config.kinId, createdAt: adapter.now() }));
+      if (safeMediaPath(previous?.path) && previous.path !== path) await adapter.kin(['files', 'rm', previous.path]).catch(() => {});
+      successSummary = 'Your native Kin voice sample is ready in this app panel. Audio credits were used. No chat message was sent.';
+    } else if (trigger?.trigger === 'action' && trigger.action === 'call_my_person') {
+      failureSummary = 'The call request could not be confirmed. Do not retry automatically.';
+      if (trigger.group || (trigger.kin && trigger.kin !== config.kinId) || !trigger.input || Object.keys(trigger.input).length !== 0) throw new Error('wrong_context');
+      await attachedKin(adapter, config);
+      const appInstanceId = await instanceId(adapter);
+      const pairing = JSON.parse(await adapter.kin(['files', 'get', PAIRING_FILE]));
+      if (pairing.bindingId !== config.bindingId || !Number.isSafeInteger(pairing.generation) || pairing.generation < 1) throw new Error('not_paired_for_calls');
+      // KIN_RUN is runtime identity, never a credential. Hash it into a UUID so a
+      // repeated platform run cannot silently create a new dial idempotency key.
+      if (typeof adapter.runId !== 'string' || !/^[A-Za-z0-9_-]{1,200}$/.test(adapter.runId)) throw new Error('missing_run_identity');
+      const bytes = createHash('sha256').update(`${config.bindingId}:${pairing.generation}:${adapter.runId}`).digest().subarray(0, 16);
+      bytes[6] = (bytes[6] & 0x0f) | 0x50; bytes[8] = (bytes[8] & 0x3f) | 0x80;
+      const hex = bytes.toString('hex');
+      const requestId = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+      const requestFile = `call-request-${requestId}.json`;
+      const resultFile = `call-result-${requestId}.json`;
+      const known = parseFileList(await adapter.kin(['files', 'ls'])).some(({ path }) => path === requestFile);
+      let result;
+      if (known) {
+        result = JSON.parse(await adapter.kin(['files', 'get', resultFile]));
+        if (result.requestId !== requestId || !result.status) throw new Error('call_request_uncertain');
+      } else {
+        // Persist before the network side effect. A crash or lost acknowledgement
+        // leaves this request uncertain and is never retried by the app.
+        await adapter.kin(['files', 'put', requestFile], JSON.stringify({ requestId }));
+        result = await post(adapter, config, '/v1/callbacks', { bindingId: config.bindingId, appInstanceId, generation: pairing.generation, requestId });
+        if (!['preparing', 'claimed', 'accepted', 'active', 'cleanup', 'ended'].includes(result.status)) throw new Error('invalid_call_status');
+        // A distinct file also avoids Kindroid's per-file write throttle.
+        await adapter.kin(['files', 'put', resultFile], JSON.stringify({ requestId, status: result.status }));
+      }
+      const summaries = {
+        preparing: 'Your call was requested and is being prepared. It is not confirmed ringing yet.',
+        claimed: 'Your call request was received. It is not confirmed ringing yet.',
+        accepted: 'The call request was accepted. This does not confirm the person answered.',
+        active: 'The call is reported active.',
+        cleanup: 'The call is ending. Do not redial automatically.',
+        ended: 'The call attempt ended. This does not confirm the person answered. Do not redial automatically.',
+      };
+      if (!summaries[result.status]) throw new Error('invalid_call_status');
+      successSummary = known ? `This request was already submitted. Its last recorded result was: ${summaries[result.status]}` : summaries[result.status];
     } else if (trigger?.trigger === 'inbound' && trigger.id === 'turns' && INBOX.test(trigger.file)) {
       const pending = parseFileList(await adapter.kin(['files', 'ls', 'inbox']));
       const paths = [...new Set([trigger.file, ...pending.filter(({ path }) => INBOX.test(path)).map(({ path }) => path)])].slice(0, 1000);
@@ -167,7 +236,7 @@ export async function runApp(trigger, { config, adapter }) {
     } else throw new Error('unsupported_trigger');
   } catch { failed = true; }
   finally {
-    await adapter.kin(failed ? ['end', '--failed', 'Chert proof could not complete.'] : ['end', 'Chert proof completed.']);
+    await adapter.kin(failed ? ['end', '--failed', failureSummary] : ['end', successSummary]);
   }
   return { ok: !failed };
 }

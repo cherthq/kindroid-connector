@@ -15,7 +15,7 @@ function kin(args, input) {
   });
 }
 
-const adapter = { kin, fetch: globalThis.fetch, now: Date.now, readFile,
+const adapter = { kin, fetch: globalThis.fetch, now: Date.now, readFile, runId: process.env.KIN_RUN,
   mkdtemp: () => mkdtemp(join(tmpdir(), 'chert-proof-')),
   rm: (path) => rm(path, { recursive: true, force: true }),
 };
@@ -30,6 +30,6 @@ try {
   await runApp(JSON.parse(input), { config, adapter });
 } catch {
   // Never echo stdin, upstream diagnostics, credentials or conversation text.
-  await kin(['end', '--failed', 'Chert proof could not start.']).catch(() => {});
+  await kin(['end', '--failed', 'Chert request could not start.']).catch(() => {});
   process.exitCode = 1;
 }

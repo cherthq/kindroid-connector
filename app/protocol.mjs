@@ -32,7 +32,8 @@ export function verifyEnvelope(envelope, { config, appInstanceId, now = Date.now
   if (bytes.toString('base64url') !== payload || signatureBytes.toString('base64url') !== signature || signatureBytes.length !== 64 || !verify(null, Buffer.from(payload, 'ascii'), config.verificationKey, signatureBytes)) throw new Error('invalid_signature');
   const turn = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
   if (!turn || Object.keys(turn).sort().join() !== [...FIELDS].sort().join()) throw new Error('invalid_turn');
-  for (const field of ['bindingId', 'callId', 'turnId', 'appInstanceId', 'nonce']) if (typeof turn[field] !== 'string' || !UUID.test(turn[field])) throw new Error('invalid_turn');
+  for (const field of ['bindingId', 'turnId', 'appInstanceId', 'nonce']) if (typeof turn[field] !== 'string' || !UUID.test(turn[field])) throw new Error('invalid_turn');
+  if (typeof turn.callId !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(turn.callId)) throw new Error('invalid_turn');
   if (turn.v !== 1 || turn.type !== 'turn' || turn.bindingId !== config.bindingId || turn.kinId !== config.kinId || turn.appInstanceId !== appInstanceId) throw new Error('wrong_binding');
   if (!Number.isSafeInteger(turn.generation) || turn.generation < 1 || !Number.isSafeInteger(turn.issuedAt) || !Number.isSafeInteger(turn.expiresAt) || turn.expiresAt <= turn.issuedAt || turn.expiresAt - turn.issuedAt > 120_000 || turn.issuedAt > now + 5_000 || turn.expiresAt <= now) throw new Error('invalid_expiry');
   if (typeof turn.text !== 'string' || !turn.text.trim() || turn.text.length > 8_000 || !['connector', 'native'].includes(turn.voice)) throw new Error('invalid_turn');
