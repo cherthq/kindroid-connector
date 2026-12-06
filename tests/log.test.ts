@@ -6,14 +6,14 @@ describe('operational log redaction', () => {
     expect(redact({
       call_id: '11111111-1111-4111-8111-111111111111', turns: 2, interruptions: 1,
       reply_audio_estimate_p50_ms: 3200, reply_audio_estimate_max_ms: 5000,
-      kindroid_p50_ms: 2000, greeting_prepared: 1, reason: 'call_ended',
+      kindroid_p50_ms: 2000, kindroid_first_response_p50_ms: 900, greeting_prepared: 1, reason: 'call_ended',
       count: Infinity, duration_ms: NaN, notices: '2', arbitrary_number: 123,
       transcript: 'private caller speech', reply: 'private Kin speech', prompt: 'private prompt',
       token: 'secret', authorization: 'Bearer secret', phone: '+15555550101',
       webhook: 'https://private.example/secret', nested: { token: 'secret' },
     })).toEqual({ call_id: '11111111-1111-4111-8111-111111111111', turns: 2, interruptions: 1,
       reply_audio_estimate_p50_ms: 3200, reply_audio_estimate_max_ms: 5000,
-      kindroid_p50_ms: 2000, greeting_prepared: 1, reason: 'call_ended' });
+      kindroid_p50_ms: 2000, kindroid_first_response_p50_ms: 900, greeting_prepared: 1, reason: 'call_ended' });
   });
 
   it('does not let provider error text or metadata overwrite structured log fields', () => {

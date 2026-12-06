@@ -74,6 +74,15 @@ export interface VoiceSettings extends ConnectorVoiceSettings {
   sttStreaming?: boolean;
 }
 
+/** Stream transcription audio while retaining the same local speech boundary.
+ * Interim text stays in AgentSession; it never calls the Kindroid adapter itself.
+ */
+export function createCallStt(settings:Pick<VoiceSettings,'openaiApiKey'|'sttModel'|'sttStreaming'>,vad:VAD):openai.STT {
+  const streaming=settings.sttStreaming===true;
+  return new openai.STT({apiKey:settings.openaiApiKey,model:settings.sttModel,language:'en',useRealtime:streaming,
+    ...(streaming?{turnDetection:null,vad}:{})});
+}
+
 /** The connector's own fixed lines, made once per voice and played from memory. */
 const PREPARED_LINES: readonly string[] = [...THINKING_CUES, ENDING_SOON];
 /** A fixed line whose audio has not started arriving by then is made again on a later call. */
@@ -300,7 +309,7 @@ class LiveKitVoiceCall implements VoiceCall {
     if (this.finished) return;
     const session = new voice.AgentSession({
       vad,
-      stt: new openai.STT({ apiKey: this.settings.openaiApiKey, model: this.settings.sttModel, language: 'en', useRealtime: this.settings.sttStreaming === true }),
+      stt: createCallStt(this.settings,vad),
       tts: this.speech,
       llm: new KindroidTurnModel(),
       turnHandling: {

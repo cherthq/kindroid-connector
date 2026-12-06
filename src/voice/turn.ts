@@ -15,11 +15,12 @@ export function answerTurn<F>(text:string,options:TurnOptions<F>):ReadableStream
   start(controller){
    const push=(v:string|F)=>{if(open)controller.enqueue(v);};
    const send=async()=>{
-    if(!open)return;sent=true;options.onSend?.();options.metrics.turns++;const started=performance.now();
+    if(!open)return;sent=true;options.onSend?.();options.metrics.turns++;const started=performance.now();let responded=false;
+    const response=()=>{if(!responded){responded=true;options.metrics.addFirstKindroidResponse(performance.now()-started);}options.onResponse?.();};
     try{for await(const event of options.reply(text,abort.signal)){
       if(!open)break;
-      if(event.type==='phrase'){const words=speakable(event.text);if(words){options.onResponse?.();push(words+' ');push(options.flush);}}
-      else {options.onResponse?.();push(options.native(event.bytes));push(options.flush);}
+      if(event.type==='phrase'){const words=speakable(event.text);if(words){response();push(words+' ');push(options.flush);}}
+      else {response();push(options.native(event.bytes));push(options.flush);}
      }options.metrics.addKindroid(performance.now()-started);
     }catch{options.onError?.();options.metrics.kindroidErrors++;if(open){push('The reply could not be confirmed. Please reconnect after this call.');}}
     finally{if(open){open=false;controller.close();}}

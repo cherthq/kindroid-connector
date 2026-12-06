@@ -10,7 +10,8 @@ describe('voice output',()=>{
   let finish!:()=>void;const pending=new Promise<void>(r=>finish=r);const metrics=new CallMetrics();
   const reader=answerTurn('hello',{metrics,flush,settleMs:0,native:()=>'',reply:async function*(){yield {type:'phrase',text:'First sentence.'};await pending;yield {type:'phrase',text:'Second sentence.'};}}).getReader();
   expect((await reader.read()).value).toBe('First sentence. ');expect((await reader.read()).value).toBe(flush);
-  finish();expect((await reader.read()).value).toBe('Second sentence. ');expect((await reader.read()).value).toBe(flush);expect((await reader.read()).done).toBe(true);expect(metrics.turns).toBe(1);
+  const first=metrics.toRecord().kindroid_first_response_p50_ms;expect(first).toBeGreaterThanOrEqual(0);expect(metrics.toRecord().kindroid_p50_ms).toBeUndefined();await wait(15);
+  finish();expect((await reader.read()).value).toBe('Second sentence. ');expect((await reader.read()).value).toBe(flush);expect((await reader.read()).done).toBe(true);expect(metrics.turns).toBe(1);expect(metrics.toRecord().kindroid_first_response_p50_ms).toBe(first);expect(metrics.toRecord().kindroid_p50_ms).toBeGreaterThan(first!);
  });
  it('holds interrupted speech before sending to Kindroid',async()=>{
   const metrics=new CallMetrics();const reply=vi.fn(async function*(){yield {type:'phrase' as const,text:'unused'};});

@@ -13,10 +13,16 @@ export class CallMetrics {
   greetingPrepared: boolean | undefined;
   private readonly firstAudio: number[] = [];
   private readonly kindroid: number[] = [];
+  private readonly firstKindroidResponse: number[] = [];
 
   /** From the end of the caller's speech to the first audio of the answer (connector estimate only; excludes greeting and cues). */
   addFirstAudio(ms: number): void {
     if (Number.isFinite(ms) && ms >= 0) this.firstAudio.push(ms);
+  }
+
+  /** Dispatch to the first speakable response, distinct from total stream duration. */
+  addFirstKindroidResponse(ms: number): void {
+    if (Number.isFinite(ms) && ms >= 0) this.firstKindroidResponse.push(ms);
   }
 
   addKindroid(ms: number): void {
@@ -32,6 +38,11 @@ export class CallMetrics {
       out.reply_audio_estimate_p50_ms = Math.round(percentile(this.firstAudio, 50));
       out.reply_audio_estimate_p95_ms = Math.round(percentile(this.firstAudio, 95));
       out.reply_audio_estimate_max_ms = Math.round(Math.max(...this.firstAudio));
+    }
+    if (this.firstKindroidResponse.length) {
+      out.kindroid_first_response_p50_ms = Math.round(percentile(this.firstKindroidResponse, 50));
+      out.kindroid_first_response_p95_ms = Math.round(percentile(this.firstKindroidResponse, 95));
+      out.kindroid_first_response_max_ms = Math.round(Math.max(...this.firstKindroidResponse));
     }
     if (this.kindroid.length) {
       out.kindroid_p50_ms = Math.round(percentile(this.kindroid, 50));

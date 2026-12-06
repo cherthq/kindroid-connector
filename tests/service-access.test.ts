@@ -7,8 +7,8 @@ import { Sealer, fieldAad } from '../src/seal.js';
 import { silentLogger } from '../src/log.js';
 import type { Binding } from '../src/models.js';
 
-const mocks=vi.hoisted(()=>({prewarm:vi.fn(async()=>{}),close:vi.fn(async()=>{}),startRelay:vi.fn(),stopRelay:vi.fn()}));
-vi.mock('../src/voice/session.js',()=>({LiveKitVoice:class {prewarm=mocks.prewarm;close=mocks.close;}}));
+const mocks=vi.hoisted(()=>({voiceSettings:vi.fn(),prewarm:vi.fn(async()=>{}),close:vi.fn(async()=>{}),startRelay:vi.fn(),stopRelay:vi.fn()}));
+vi.mock('../src/voice/session.js',()=>({LiveKitVoice:class {constructor(settings:unknown){mocks.voiceSettings(settings);}prewarm=mocks.prewarm;close=mocks.close;}}));
 vi.mock('../src/chert/relay.js',()=>({RelayConnection:class {on(){return this;}start=mocks.startRelay;stop=mocks.stopRelay;}}));
 const env={PUBLIC_ORIGIN:'https://kindroid.example',CHERT_KINDROID_CLIENT_SECRET:'synthetic-client-credential-'.repeat(2),DATABASE_URL:'postgres://unused',SEAL_KEY:Buffer.alloc(32,5).toString('base64'),LIVEKIT_URL:'wss://media.example',LIVEKIT_API_KEY:'synthetic',LIVEKIT_API_SECRET:'synthetic',OPENAI_API_KEY:'synthetic'};
 const services:Array<ReturnType<typeof createService>>=[];
@@ -23,6 +23,11 @@ async function fixture(callsEnabled:boolean,pilot:boolean){
  return {service,store,binding};
 }
 describe('public setup and supervised call runtime',()=>{
+ it.each([undefined,'false','true'])('passes the explicit realtime STT rollout setting %s into the voice runner',flag=>{
+  const config=readConfig({...env,...(flag?{VOICE_STT_STREAMING:flag}:{})});const service=createService(config,new MemoryStore(),silentLogger);services.push(service);
+  expect(mocks.voiceSettings).toHaveBeenCalledWith(expect.objectContaining({sttStreaming:flag==='true',sttModel:'gpt-4o-mini-transcribe'}));
+ });
+ it.each(['yes','1','TRUE'])('rejects ambiguous realtime STT flag %s',value=>{expect(()=>readConfig({...env,VOICE_STT_STREAMING:value})).toThrow('VOICE_STT_STREAMING');});
  it('defaults all runtime flags off and rejects ambiguous setup flag values',()=>{
   expect(readConfig(env)).toMatchObject({SETUP_ENABLED:'false',CALLS_ENABLED:'false',OUTBOUND_ENABLED:'false',PILOT_PROJECT_IDS:''});
   expect(()=>readConfig({...env,SETUP_ENABLED:'yes'})).toThrow('SETUP_ENABLED');

@@ -23,7 +23,7 @@ export function redact(fields: Fields): Fields {
     )
       result[key] = value;
     else if (
-      ["duration_ms", "connection_generation", "count", "turns", "interruptions", "thinking_cues", "kindroid_errors", "held_turns", "notices", "reply_audio_estimate_p50_ms", "reply_audio_estimate_p95_ms", "reply_audio_estimate_max_ms", "kindroid_p50_ms", "kindroid_p95_ms", "kindroid_max_ms", "greeting_ms", "greeting_prepared"].includes(key) &&
+      ["duration_ms", "connection_generation", "count", "turns", "interruptions", "thinking_cues", "kindroid_errors", "held_turns", "notices", "reply_audio_estimate_p50_ms", "reply_audio_estimate_p95_ms", "reply_audio_estimate_max_ms", "kindroid_first_response_p50_ms", "kindroid_first_response_p95_ms", "kindroid_first_response_max_ms", "kindroid_p50_ms", "kindroid_p95_ms", "kindroid_max_ms", "greeting_ms", "greeting_prepared"].includes(key) &&
       typeof value === "number" &&
       Number.isFinite(value)
     )
