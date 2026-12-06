@@ -1,3 +1,11 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/chert-logo-white.png">
+    <img src="assets/chert-logo.png" alt="Chert" width="320">
+  </picture>
+</p>
+<p align="center"><sub><b>Kindroid connected</b> · message and call your Kin</sub></p>
+
 # Message and call your Kindroid Kin
 
 This connector pairs one subscriber Kin with a verified Chert phone and line. It
@@ -5,6 +13,26 @@ supports inbound FaceTime Audio, streamed connector speech or native Kindroid
 speech, and separately opted-in callbacks from the owner or the Kin's app action.
 Customer account keys stay inside Kindroid's service-token field. The owner-authorized
 public demo uses a separate server-held key pinned to Gary's existing test Kin.
+
+## What this repository is for
+
+The connector carries messages, calls, transcription and reply audio on a Chert
+line. Kindroid generates the dialogue, retaining the selected Kin's personality,
+memory and shared conversation. The subscriber's private Kindroid App sends turns
+to Kindroid and streams replies back; its service-token key stays inside Kindroid.
+
+## Set up
+
+**Try the shared demo:** open the [live connector](https://connector-production-e16ff86e.up.railway.app/),
+get a hello code, copy and send it through iMessage, then use **Call Kin** after
+verification. No Chert account is needed for this shared demo. Messages use Gary's
+existing test Kin and shared conversation; don't send private information.
+
+**Connect your own Kin:** expand personal setup on the same page, connect Chert,
+verify your phone and select an eligible line, then pair the private calling app
+in Kindroid Apps. Customer calls remain pilot-gated. Callbacks are a separate
+opt-in and remain disabled in the current production configuration.
+
 
 The private runtime proof passed; see [measured results](docs/runtime-proof-results.md).
 The callable service is implemented and under private acceptance testing. Physical
