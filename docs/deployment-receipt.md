@@ -5,14 +5,14 @@ iMessage and FaceTime Audio, without a Chert sign-in for visitors. The root page
 now combines phone onboarding, inline browser chat and expandable personal-Kin
 setup. `/demo` redirects to `/#demo`.
 
-- Runtime source: `d387f891701da5af9b9b8e8e9730d357ba016279`, pushed; Node 22/24 CI
-  passed (run `47612284081`).
+- Runtime source: `a5415f8dad8fc5f9deddb1a793247452a1b27031`, pushed; Node 22/24 CI
+  passed (run `47613272465`).
 - Production: https://connector-production-e16ff86e.up.railway.app/
-- Railway deployment: `53ee3044-0fc8-4f74-85cb-fd68cce1a413`.
+- Railway deployment: `0132bb26-93ca-40e7-9535-0b150d23237d`.
 - Flags: setup, messaging, shared demo and `DEMO_PHONE_ENABLED=true`. General
   customer `CALLS_ENABLED=false`, `OUTBOUND_ENABLED=false`, empty pilot allowlist.
 - The previous holder was stopped before replacement; PostgreSQL remains schema 2.
-- All 358 local checks passed without skips: 70 proof tests and 288 Vitest tests,
+- All 363 local checks passed without skips: 70 proof tests and 293 Vitest tests,
   including nine isolated real PostgreSQL checks. Syntax, typecheck and build passed.
 - Guest phone verification, scoped message/call authorization, independent holder
   ownership, uncertain-turn handling, replay/cancellation, durable shared provider
@@ -85,6 +85,81 @@ HTTP 200 health/readiness with relay generation 5 active. The owner was asked to
 retry Call Kin using the existing verified session. Audible audio acceptance is
 pending that retry; no successful call is claimed here.
 
+## Actual media-token expiry repair — December 6
+
+The owner retried at 12:25 a.m. Eastern and reported FaceTime unavailable. That
+call again failed before pickup with `connector_session_expiry_invalid` (422).
+Clipping to the guest deadline had fixed only one boundary: the actual media JWT
+expires on whole seconds, while the requested guest/room deadline can include
+milliseconds. The media adapter discarded the signed grants' expiry values.
+
+The adapter now returns the earlier actual bridge/agent token expiry. Inbound
+acceptance and the durable call deadline are clipped to that value, and callbacks
+also retain the actual bound. Expiry is rechecked after awaited setup before
+accepting or dialing. Five additional regressions use the real media adapters and
+real signed JWTs, covering guest/customer inbound, callbacks, replay, and expiry
+during preparation. A separate check against Chert's actual credential validator
+reproduced the 279-millisecond rejection and confirmed the bounded value fits.
+No production credential or external call was used for that contract check.
+
+All 363 checks and Node 22/24 CI pass on the current runtime. Railway reports
+SUCCESS, health/readiness return HTTP 200, and relay generation 8 is active.
+The subsequent call connected and played the introduction, as detailed below;
+duplex conversation is not yet accepted. iMessage is confirmed.
+
+## One audited retry credit
+
+The two pre-pickup failures had consumed the demo attempt quota. Backend source
+`8e52468c039b87fa55359c0b64375667c3f27de6` adds the operator-only recovery in
+migration `20261206052951_kindroid_failed_call_credit`, applied atomically with
+SHA-256 `7ae438eccd49f096bb35c9e83277f99dbce5723623ace47a37c1eb30f7766de8`.
+Its append-only credit table retains both original call admissions. Only a
+service-only, owner/admin-checked RPC can credit one proven pre-accept failure
+per phone per UTC day. It requires a rejected timeout and decline receipt, zero
+settled call usage, completed cleanup, no accepted/session events and an idle
+line. Readiness and admission use the same adjusted quota under existing locks.
+
+The RPC credited only the latest failed call; the first remains counted. Exactly
+one credit and one audit event were verified, with no monetary adjustment or
+history deletion. RLS is enabled, browser access is denied, and even service-role
+direct inserts are denied. All 16 focused real PostgreSQL checks passed, including
+concurrent replacement admissions; independent review reran the five new credit
+checks successfully. Typecheck, lint, docs and hygiene passed.
+
+Backend source `8e52468` also passed control-plane CI `47613743087`, including
+the actual PostgreSQL credit suite, and hygiene CI `47613743125`.
+
+## Connected call and silent caller capture — December 6
+
+The next physical call answered at 05:35:07 UTC, reached bridge readiness at
+05:35:16, and ended remotely at 05:36:09 with cleanup complete and 62 seconds
+settled. The owner heard the introduction but no reply after speaking. They
+confirmed using their Mac with FaceTime's microphone unmuted. The runtime
+recorded zero conversation turns and no Kindroid errors.
+
+Receiving-Mac diagnostics show 2,299,904 raw, post-exclusion and published audio
+frames across 4,492 callbacks, with a peak of only 0.000008 at all three stages.
+The caller signal was effectively silent before LiveKit or transcription.
+Egress had a nonzero signal, consistent with the audible introduction. Reported
+zero input-route process counts are separate from return-tap selection and do
+not establish an empty capture process list. Prior calls on the same running
+worker had healthy return audio; no general permission failure is established.
+
+An isolated live loopback using the production voice session, current provider
+configuration and a synthetic microphone participant passed: greeting received,
+real speech transcription reached a synthetic reply adapter, and spoken reply
+audio was received (one turn; estimated reply audio latency 2,321 ms). It joined
+the bridge after the agent, testing late participant attachment. It made no
+phone call or Kindroid conversation mutation and does not prove physical duplex
+audio or real Kin response latency.
+
+The owner offered an iPhone retry to help isolate the source. The daily demo
+attempt limit is currently exhausted: three admissions less the one audited
+pre-accept failure credit equals two counted calls. The connected 62-second call
+is not eligible for that credit. No additional quota reset or proof extension
+has been performed. Native process selection during active caller speech remains
+the next diagnostic if the phone also produces silence.
+
 ## Backend and finite allocation
 
 The Chert backend is source `56b8ab4eee7d32e5fb8a3b54dbe449981daa3421`, combining
@@ -127,7 +202,8 @@ and checked the 390-pixel mobile layout with no JavaScript errors. No physical
 message or call was sent by these checks. The owner subsequently reported no response to the hello text. The exact hello
 was confirmed Delivered in Messages and received by the authoritative Mac as an
 inbound iMessage from a phone identity. No guest proof was created. The confirmed routing conflict and targeted recovery are recorded above.
-The subsequent physical text reply succeeded; audible calling is still pending.
+The subsequent physical text reply succeeded; the next call connected and played
+its introduction, but caller speech did not reach transcription.
 
 The backend passed 15 guest and ten existing-onboarding public-host smokes after
 the combined promotion. The root client's separate preflight then exposed the
@@ -146,7 +222,7 @@ require Chert sign-in.
 
 Production voice remains OpenAI; the supplied ElevenLabs key lacks the required
 `text_to_speech` permission. Tavus video remains Coming soon. Physical hello verification and iMessage chat were confirmed after recovery.
-Audible FaceTime quality/latency still require the owner's successful retry; API
+Duplex FaceTime quality/latency still require the owner's successful retry; API
 and automated checks do not substitute for that test.
 
 # Historical browser demo and hello-code messaging release — December 5–6, 2026

@@ -101,7 +101,7 @@ or database checks.
 
 ## Automated implementation evidence
 
-The December 5 runtime check passed 358 tests (70 proof and 288 runtime), with no
+The December 5 runtime check passed 363 tests (70 proof and 293 runtime), with no
 skips, including nine real PostgreSQL checks; type checking, build and syntax
 checks passed. Independent focused cases cover delayed cancellation, admission
 during shutdown, message/call replay conflicts, foreign enrollment scope, guest
