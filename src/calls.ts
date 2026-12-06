@@ -50,6 +50,7 @@ export class Calls{
  }
  private startVoice(c:CallRecord,b:Binding,room:PreparedRoom){
   const handle=this.voice.start({callId:c.id,livekitUrl:room.livekitUrl,agentToken:room.agentToken,bridgeIdentity:room.bridgeIdentity,
+   voiceChoice:b.voiceChoice,
    greeting:`Your Chert audio connection is ready. You can speak to ${safeName(b.kinName)}.`,
    reply:(text,signal)=>this.turns.stream(b.id,c.id,text,b.voice,signal)});
   this.handles.set(c.id,handle);void handle.ended.then(reason=>this.end(c.id,reason)).catch(()=>this.log.error('call_cleanup_failed',{call_id:c.id}));return handle;
@@ -138,7 +139,11 @@ export class Calls{
   const remote=typeof c.chertCallId==='string'?c.chertCallId:c.direction==='inbound'?id:undefined;
   if(remote&&!c.chertEnded){try{if((await this.setup.cleanupCall(c.bindingId,remote)).terminal)await this.update(id,row=>{row.chertEnded=true;});}catch{this.log.warn('chert_cleanup_pending',{call_id:id});}}
   if(c.roomName&&!c.roomDeleted){try{await this.rooms.delete(c.roomName);await this.update(id,row=>{row.roomDeleted=true;});}catch{this.log.warn('room_cleanup_pending',{call_id:id});}}
-  await this.update(id,row=>{if(!row.preparing&&row.roomDeleted&&row.chertEnded){row.state='ended';row.terminal=true;row.endedAt=Date.now();delete row.decision;}});
+  await this.store.transaction([{collection:'bindings',id:c.bindingId},{collection:'calls',id}],tx=>{
+   const row=tx.get<CallRecord>('calls',id);if(!row||row.preparing||!row.roomDeleted||!row.chertEnded)return;
+   row.state='ended';row.terminal=true;row.endedAt=Date.now();delete row.decision;tx.put('calls',row);
+   const binding=tx.get<Binding>('bindings',c!.bindingId);if(binding?.activeCallId===id){delete binding.activeCallId;tx.put('bindings',binding);}
+  });
  }
  async retryCleanup(){
   for(const c of await this.store.openCalls<CallRecord>()){

@@ -10,6 +10,11 @@ export interface Binding extends RecordValue {
   /** Credentials and phone identities are sealed with field-specific AAD. */
   grant: string; phone: string; line: string; ownerDigest: string;
   kinId?: string; kinName?: string; voice: VoiceMode;
+  voiceChoice?: string;
+  messageCursor?: string;
+  pendingMessageId?: string;
+  activeCallId?: string;
+  messagingEnabled?: boolean;
   scope?: RelayScope; connection?: string; recovery?: string;
   status: 'setup' | 'ready' | 'disconnecting' | 'disconnected' | 'paused';
   reason?: string; minutesLeft?: number; updatedAt: number;

@@ -48,6 +48,24 @@ describe.skipIf(!binaries)('production turn store against isolated PostgreSQL', 
     await expect(PostgresStore.connect(url)).rejects.toThrow('connector_already_running');
   });
 
+  it('upgrades the version-one collection constraint only after draining the holder and preserves records', async () => {
+    const id=randomUUID();await store.put('setups',{id,marker:'retained'});
+    const admin=new Pool({connectionString:url,max:1});
+    try {
+      // Reconstruct the previous collection/version boundary in this disposable database.
+      await admin.query(`ALTER TABLE kindroid_connector_records DROP CONSTRAINT kindroid_connector_records_collection_check;
+        ALTER TABLE kindroid_connector_records ADD CONSTRAINT kindroid_connector_records_collection_check
+        CHECK(collection IN ('setups','bindings','calls','turns','callbacks'));
+        DROP INDEX kindroid_pending_messages;
+        UPDATE kindroid_connector_schema SET version=1;`);
+      await expect(migrateConnectorDatabase(url)).rejects.toThrow('connector_already_running');
+      await store.close();await migrateConnectorDatabase(url);store=await PostgresStore.connect(url);
+      expect(await store.get('setups',id)).toMatchObject({marker:'retained'});
+      await store.put('messages',{id:randomUUID(),state:'queued',bindingId:id});
+      expect((await admin.query('SELECT version FROM kindroid_connector_schema')).rows[0].version).toBe(2);
+    } finally { await admin.end(); }
+  });
+
   it('rolls back a multirecord mutation and rejects undeclared writes', async () => {
     const a = randomUUID(); const b = randomUUID();
     await store.put('turns', { id: a, count: 1 });
@@ -76,6 +94,44 @@ describe.skipIf(!binaries)('production turn store against isolated PostgreSQL', 
     const claims = await Promise.all(Array.from({ length: 5 }, () => store.claimCall({ id: randomUUID(), bindingId, terminal: false })));
     expect(claims.filter(Boolean)).toHaveLength(1);
     await expect(PostgresStore.connect(url)).rejects.toThrow('connector_already_running');
+  });
+
+  it('serializes call admission against message ownership on the same binding', async () => {
+    for (let i=0;i<12;i++) {
+      const bindingId=randomUUID(), turnId=randomUUID(), callId=randomUUID();
+      await store.put('bindings',{id:bindingId,projectId:bindingId,lineId:bindingId,status:'ready'});
+      const message=()=>store.transaction([{collection:'bindings',id:bindingId},{collection:'turns',id:turnId}],tx=>{
+        const b=tx.get('bindings',bindingId)!;
+        if(b.activeCallId||b.kindroidBlockedTurnId)return false;
+        tx.put('bindings',{...b,kindroidBlockedTurnId:turnId});
+        tx.put('turns',{id:turnId,bindingId,purpose:'message',state:'created'});return true;
+      });
+      const call=()=>store.claimCall({id:callId,bindingId,terminal:false});
+      const outcomes=await Promise.all(i%2?[message(),call()]:[call(),message()]);
+      expect(outcomes.filter(Boolean)).toHaveLength(1);
+      const saved=await store.get('bindings',bindingId);
+      expect(Boolean(saved?.activeCallId)!==Boolean(saved?.kindroidBlockedTurnId)).toBe(true);
+      expect(Boolean(await store.get('calls',callId))).toBe(Boolean(saved?.activeCallId));
+      expect(Boolean(await store.get('turns',turnId))).toBe(Boolean(saved?.kindroidBlockedTurnId));
+    }
+  });
+
+  it('requires a stopped holder for the actual message recovery command and resolves without a send', async () => {
+    const bindingId=randomUUID(),messageId=randomUUID(),outboundId=randomUUID();
+    await store.put('bindings',{id:bindingId,projectId:bindingId,lineId:bindingId,status:'setup',pairingGeneration:1,pendingMessageId:messageId});
+    await store.put('messages',{id:messageId,bindingId,generation:1,inboundId:randomUUID(),outboundId,cursor:'12345',text:'sealed-test-input',reply:'sealed-test-reply',state:'delivery_uncertain',createdAt:1});
+    await store.put('turns',{id:messageId,bindingId,purpose:'message',generation:1,state:'complete',expiresAt:1});
+    const args=['--import','tsx','src/message-reconcile.ts','--binding',bindingId,'--message',messageId,'--action','confirm-delivered','--history-reviewed','--delivery-reviewed'];
+    const options={env:{PATH:process.env.PATH,DATABASE_URL:url,SEAL_KEY:Buffer.alloc(32,9).toString('base64')},timeout:10_000};
+    await expect(run(process.execPath,args,options)).rejects.toMatchObject({code:1});
+    expect((await store.get('messages',messageId))?.state).toBe('delivery_uncertain');
+    await store.close();
+    try{const result=await run(process.execPath,args,options);expect(result.stdout).toContain('No message was sent.');}
+    finally{store=await PostgresStore.connect(url);}
+    expect(await store.get('messages',messageId)).toMatchObject({state:'sent',text:'',outboundId,resolution:{action:'confirm-delivered'}});
+    expect((await store.get('messages',messageId))?.reply).toBeUndefined();
+    expect(await store.get('bindings',bindingId)).toMatchObject({messageCursor:'12345'});
+    expect((await store.get('bindings',bindingId))?.pendingMessageId).toBeUndefined();
   });
 
   it('fails closed after losing its lease backend and permits a replacement holder', async () => {

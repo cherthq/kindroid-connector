@@ -10,6 +10,8 @@ type State = 'created' | 'dispatching' | 'running' | 'complete' | 'error' | 'unc
 export interface TurnRecord extends RecordValue {
   id: string; bindingId: string; callId: string; generation: number; kinId: string; appInstanceId: string;
   ownerId: string; voice: VoiceMode; state: State; createdAt: number; expiresAt: number;
+  /** Missing purpose denotes a legacy call turn. Message replies are sealed for durable delivery recovery. */
+  purpose?: 'call' | 'message'; reply?: string;
   requestDigest: string; events: Array<{ digest: string; type: string; at: number }>;
   phraseCount: number; characters: number; audioBytes: number; playbackCancelled: boolean;
   claimedAt?: number; firstPhraseAt?: number; audioAt?: number; endedAt?: number; errorCode?: string;
@@ -60,7 +62,7 @@ class OutputQueue {
     }
   }
 }
-interface Pending { queue: OutputQueue; settled: Promise<void>; resolve: () => void; timer: ReturnType<typeof setTimeout>; callId: string }
+interface Pending { queue: OutputQueue; settled: Promise<void>; resolve: () => void; timer: ReturnType<typeof setTimeout>; callId: string; purpose?: 'call'|'message' }
 export interface TurnServiceOptions {
   store: Store; seal: Sealer; fetch?: typeof fetch; now?: () => number; turnTtlMs?: number;
   registered?: (bindingId: string) => Promise<void>;
@@ -78,8 +80,13 @@ export class TurnService {
     this.ttl = options.turnTtlMs ?? 120_000;
     if (!Number.isSafeInteger(this.ttl) || this.ttl < 1 || this.ttl > 120_000) throw new Error('invalid_turn_ttl');
   }
-  private keys(turn: Pick<TurnRecord, 'id' | 'bindingId' | 'callId'>): RecordKey[] {
-    return [{ collection: 'bindings', id: turn.bindingId }, { collection: 'calls', id: turn.callId }, { collection: 'turns', id: turn.id }];
+  private keys(turn: Pick<TurnRecord, 'id' | 'bindingId' | 'callId' | 'purpose'>): RecordKey[] {
+    return [{ collection: 'bindings', id: turn.bindingId }, ...(turn.purpose === 'message' ? [] : [{ collection: 'calls' as const, id: turn.callId }]), { collection: 'turns', id: turn.id }];
+  }
+  private async callbackKeys(turnId: string, bindingId: string, callId: string) {
+    const turn = await this.options.store.get<TurnRecord>('turns', turnId);
+    requireState(turn?.bindingId === bindingId && turn.callId === callId, 'turn_identity_mismatch', 403);
+    return this.keys(turn);
   }
   private binding(tx: StoreTransaction, bindingId: string, ready = true) {
     const binding = tx.get<Binding>('bindings', bindingId);
@@ -126,25 +133,25 @@ export class TurnService {
     const turn = tx.get<TurnRecord>('turns', turnId);
     requireState(turn && turn.ownerId === this.ownerId && turn.expiresAt > this.now(), 'stale_turn', 410);
     requireState(turn.bindingId === binding.id && input.bindingId === binding.id && turn.callId === input.callId && turn.generation === input.generation && turn.generation === binding.pairingGeneration && turn.kinId === input.kinId && binding.kinId === input.kinId && turn.appInstanceId === input.appInstanceId && binding.pairing!.appInstanceId === input.appInstanceId, 'turn_identity_mismatch', 403);
-    const call = tx.get<CallRecord>('calls', turn.callId);
-    requireState(call?.bindingId === binding.id, 'wrong_call', 403);
+    const call = turn.purpose === 'message' ? undefined : tx.get<CallRecord>('calls', turn.callId);
+    if (turn.purpose !== 'message') requireState(call?.bindingId === binding.id, 'wrong_call', 403);
     return { binding, turn, call };
   }
   async claim(authorization: string | undefined, turnId: string, raw: unknown) {
     id.parse(turnId); const input = identity.strict().parse(raw);
     const authenticated = await this.authenticate(authorization, input.bindingId);
-    return this.options.store.transaction(this.keys({ id: turnId, bindingId: input.bindingId, callId: input.callId }), tx => {
+    return this.options.store.transaction(await this.callbackKeys(turnId, input.bindingId, input.callId), tx => {
       const { binding, turn, call } = this.context(tx, turnId, authenticated, input);
-      requireState(!call.terminal && ['accepted', 'active'].includes(call.state) && call.expiresAt > this.now(), 'call_ended', 410);
+      if (turn.purpose !== 'message') requireState(call && !call.terminal && ['accepted', 'active'].includes(call.state) && call.expiresAt > this.now(), 'call_ended', 410);
       if (['running', 'complete', 'error'].includes(turn.state)) return { execute: false };
-      requireState(turn.state === 'dispatching' && !turn.playbackCancelled && call.kindroidTurnId === turn.id && binding.kindroidBlockedTurnId === turn.id, 'turn_unavailable');
+      requireState(turn.state === 'dispatching' && !turn.playbackCancelled && (turn.purpose === 'message' || call?.kindroidTurnId === turn.id) && binding.kindroidBlockedTurnId === turn.id, 'turn_unavailable');
       turn.state = 'running'; turn.claimedAt = this.now(); tx.put('turns', turn);
       return { execute: true };
     });
   }
-  private clear(tx: StoreTransaction, binding: Binding, call: CallRecord, turn: TurnRecord) {
+  private clear(tx: StoreTransaction, binding: Binding, call: CallRecord | undefined, turn: TurnRecord) {
     if (binding.kindroidBlockedTurnId === turn.id) { delete binding.kindroidBlockedTurnId; tx.put('bindings', binding); }
-    if (call.kindroidTurnId === turn.id) { delete call.kindroidTurnId; tx.put('calls', call); }
+    if (call?.kindroidTurnId === turn.id) { delete call.kindroidTurnId; tx.put('calls', call); }
   }
   async event(authorization: string | undefined, turnId: string, raw: unknown) {
     id.parse(turnId); const input = eventSchema.parse(raw);
@@ -158,16 +165,20 @@ export class TurnService {
       output = { type: 'audio', bytes };
     }
     const eventDigest = this.options.seal.digest(JSON.stringify(input), 'turn-event');
-    const result = await this.options.store.transaction(this.keys({ id: turnId, bindingId: input.bindingId, callId: input.callId }), tx => {
+    const result = await this.options.store.transaction(await this.callbackKeys(turnId, input.bindingId, input.callId), tx => {
       const { binding, turn, call } = this.context(tx, turnId, authenticated, input);
       const existing = turn.events[input.sequence];
       if (existing) { requireState(existing.digest === eventDigest, 'event_conflict'); return { duplicate: true, state: turn.state, emit: false }; }
       requireState(turn.state === 'running', 'turn_unavailable');
       requireState(input.sequence === turn.events.length, 'event_out_of_order');
-      const emit = !!output && !turn.playbackCancelled && !call.terminal && ['accepted', 'active'].includes(call.state) && call.kindroidTurnId === turn.id;
+      const emit = !!output && !turn.playbackCancelled && (turn.purpose === 'message' || (call && !call.terminal && ['accepted', 'active'].includes(call.state) && call.kindroidTurnId === turn.id));
       if (emit) requireState(this.pending.has(turn.id) && !this.pending.get(turn.id)!.queue.full, 'consumer_unavailable', 503);
       if (input.type === 'phrase') {
         requireState(turn.voice === 'connector' && turn.characters + input.text.length <= 50_000, 'reply_too_large', 413);
+        if (turn.purpose === 'message') {
+          const previous = turn.reply ? this.options.seal.open(turn.reply, fieldAad(turn.id, 'reply')) : '';
+          turn.reply = this.options.seal.seal(previous ? `${previous} ${input.text}` : input.text, fieldAad(turn.id, 'reply'));
+        }
         turn.phraseCount += 1; turn.characters += input.text.length; turn.firstPhraseAt ??= this.now();
       } else if (input.type === 'audio') {
         requireState(turn.voice === 'native' && turn.audioBytes === 0, 'voice_mismatch');
@@ -216,7 +227,7 @@ export class TurnService {
       // turn, even if its webhook is already queued in Kindroid.
       if (turn.state === 'created' || turn.state === 'dispatching') {
         const binding = tx.get<Binding>('bindings', turn.bindingId)!;
-        const call = tx.get<CallRecord>('calls', turn.callId)!;
+        const call = turn.purpose === 'message' ? undefined : tx.get<CallRecord>('calls', turn.callId);
         turn.state = 'cancelled'; turn.endedAt = this.now(); this.clear(tx, binding, call, turn);
         tx.put('turns', turn); return true;
       }
@@ -259,10 +270,14 @@ export class TurnService {
       tx.put('bindings', binding); tx.put('calls', call); tx.put('turns', turn);
       return { binding, turn };
     });
+    yield* this.execute(created, text, signal);
+  }
+  private async *execute(created: {binding: Binding; turn: TurnRecord}, text: string, signal?: AbortSignal): AsyncIterable<TurnOutput> {
+    const { id: turnId, callId } = created.turn;
     const queue = new OutputQueue();
     let resolve!: () => void; const settled = new Promise<void>(done => { resolve = done; });
     const timer = setTimeout(() => { void this.markUncertain(turnId, 'turn_timeout').catch(() => this.finish(turnId, new KindroidTurnError('store_unavailable', 503))); }, Math.max(1, created.turn.expiresAt - this.now()));
-    timer.unref(); this.pending.set(turnId, { queue, settled, resolve, timer, callId });
+    timer.unref(); this.pending.set(turnId, { queue, settled, resolve, timer, callId, purpose: created.turn.purpose });
     const abort = () => { void this.detach(turnId).catch(() => this.finish(turnId, new KindroidTurnError('store_unavailable', 503))); };
     signal?.addEventListener('abort', abort, { once: true });
     if (signal?.aborted) abort();
@@ -273,12 +288,50 @@ export class TurnService {
     try { for await (const output of queue.read()) { if (signal?.aborted) break; yield output; } }
     finally { signal?.removeEventListener('abort', abort); if (this.pending.has(turnId)) await this.detach(turnId); }
   }
+  /** Stable message ID is the turn ID. Replays never dispatch another main-chat send. */
+  async *streamMessage(bindingId: string, messageId: string, text: string, signal?: AbortSignal): AsyncIterable<TurnOutput> {
+    id.parse(bindingId); id.parse(messageId); z.string().trim().min(1).max(8000).parse(text);
+    requireState(!this.closing, 'service_closing', 503);
+    const digest = this.options.seal.digest(text, 'turn-input');
+    const checkExisting = (turn: TurnRecord | undefined) => {
+      if (!turn) return;
+      requireState(turn.bindingId === bindingId && turn.purpose === 'message' && turn.requestDigest === digest, 'message_conflict');
+      throw new KindroidTurnError(turn.state === 'complete' ? 'message_already_processed' : 'message_requires_reconciliation');
+    };
+    checkExisting(await this.options.store.get<TurnRecord>('turns', messageId));
+    await this.waitForPrior(bindingId, signal); signal?.throwIfAborted();
+    requireState(!this.closing, 'service_closing', 503);
+    const created = await this.options.store.transaction(this.keys({ id: messageId, bindingId, callId: messageId, purpose: 'message' }), tx => {
+      checkExisting(tx.get<TurnRecord>('turns', messageId));
+      const binding = this.binding(tx, bindingId, false);
+      requireState(binding.pairing?.appInstanceId && binding.pairing.webhook, 'not_paired');
+      requireState(!binding.activeCallId, 'call_in_progress');
+      requireState(!binding.kindroidBlockedTurnId, 'turn_in_progress');
+      const turn: TurnRecord = { id: messageId, bindingId, callId: messageId, purpose: 'message', generation: binding.pairingGeneration,
+        kinId: binding.kinId!, appInstanceId: binding.pairing.appInstanceId, ownerId: this.ownerId, voice: 'connector', state: 'created',
+        createdAt: this.now(), expiresAt: this.now() + this.ttl, requestDigest: digest, events: [], phraseCount: 0, characters: 0, audioBytes: 0, playbackCancelled: false };
+      binding.kindroidBlockedTurnId = messageId; tx.put('bindings', binding); tx.put('turns', turn);
+      return { binding, turn };
+    });
+    yield* this.execute(created, text, signal);
+  }
+  async messageResult(bindingId: string, messageId: string): Promise<{state:'complete';text:string}|{state:'pending'|'uncertain'|'failed';code?:string}|undefined> {
+    id.parse(bindingId); id.parse(messageId);
+    const turn = await this.options.store.get<TurnRecord>('turns', messageId);
+    if (!turn) return undefined;
+    requireState(turn.bindingId === bindingId && turn.purpose === 'message', 'message_conflict');
+    if (turn.state === 'complete') {
+      requireState(turn.reply, 'message_result_missing');
+      return { state: 'complete', text: this.options.seal.open(turn.reply, fieldAad(turn.id, 'reply')) };
+    }
+    return { state: ACTIVE.has(turn.state) ? 'pending' : turn.state === 'uncertain' ? 'uncertain' : 'failed', code: turn.errorCode };
+  }
   private async dispatch(known: TurnRecord, binding: Binding, text: string, signal?: AbortSignal) {
     const execute = await this.options.store.transaction(this.keys(known), tx => {
-      const current = this.binding(tx, binding.id); const turn = tx.get<TurnRecord>('turns', known.id)!;
-      const call = tx.get<CallRecord>('calls', known.callId)!;
+      const current = this.binding(tx, binding.id, known.purpose !== 'message'); const turn = tx.get<TurnRecord>('turns', known.id)!;
+      const call = known.purpose === 'message' ? undefined : tx.get<CallRecord>('calls', known.callId);
       requireState(current.pairingGeneration === known.generation && current.pairing!.appInstanceId === known.appInstanceId, 'pairing_changed');
-      if (signal?.aborted || turn.playbackCancelled || call.terminal || turn.expiresAt <= this.now()) {
+      if (signal?.aborted || turn.playbackCancelled || call?.terminal || turn.expiresAt <= this.now()) {
         turn.state = 'cancelled'; turn.endedAt = this.now(); this.clear(tx, current, call, turn); tx.put('turns', turn); return false;
       }
       requireState(turn.state === 'created', 'turn_unavailable'); turn.state = 'dispatching'; tx.put('turns', turn); return true;
@@ -298,17 +351,17 @@ export class TurnService {
     }
   }
   async cancelCall(callId: string) {
-    for (const [turnId, pending] of this.pending) if (pending.callId === callId) await this.detach(turnId);
+    for (const [turnId, pending] of this.pending) if (pending.purpose !== 'message' && pending.callId === callId) await this.detach(turnId);
   }
   async recover() {
-    for (const turn of await this.options.store.list<TurnRecord>('turns')) if (ACTIVE.has(turn.state)) await this.markUncertain(turn.id, 'restart_requires_reconciliation');
+    for (const turn of await this.options.store.list<TurnRecord>('turns')) if (turn.transport !== 'direct-demo' && ACTIVE.has(turn.state)) await this.markUncertain(turn.id, 'restart_requires_reconciliation');
   }
   /** Only invoke after an authorized owner/operator has inspected actual chat history. Never resends. */
   async reconcile(bindingId: string, turnId: string) {
     const known = await this.options.store.get<TurnRecord>('turns', turnId);
     requireState(known?.bindingId === bindingId, 'turn_missing', 404);
     await this.options.store.transaction(this.keys(known), tx => {
-      const binding = tx.get<Binding>('bindings', bindingId)!; const call = tx.get<CallRecord>('calls', known.callId)!; const turn = tx.get<TurnRecord>('turns', turnId)!;
+      const binding = tx.get<Binding>('bindings', bindingId)!; const call = known.purpose === 'message' ? undefined : tx.get<CallRecord>('calls', known.callId); const turn = tx.get<TurnRecord>('turns', turnId)!;
       requireState(turn.state === 'uncertain' && turn.expiresAt <= this.now(), 'turn_not_reconcilable');
       turn.state = 'cancelled'; turn.endedAt = this.now(); this.clear(tx, binding, call, turn); tx.put('turns', turn);
     });

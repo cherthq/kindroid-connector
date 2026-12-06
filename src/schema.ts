@@ -1,6 +1,16 @@
 import { Pool, type PoolClient } from 'pg';
 
-export const CONNECTOR_SCHEMA_VERSION = 1;
+export const CONNECTOR_SCHEMA_VERSION = 2;
+const SCHEMA_V2 = `ALTER TABLE kindroid_connector_records
+ DROP CONSTRAINT kindroid_connector_records_collection_check;
+ALTER TABLE kindroid_connector_records ADD CONSTRAINT kindroid_connector_records_collection_check
+ CHECK (collection IN ('setups','bindings','calls','turns','callbacks','messages'));
+CREATE INDEX kindroid_pending_messages ON kindroid_connector_records ((data->>'bindingId'))
+ WHERE collection='messages' AND data->>'state' NOT IN ('sent','skipped','failed');
+UPDATE kindroid_connector_records b SET data=jsonb_set(b.data,'{activeCallId}',to_jsonb(c.id))
+ FROM kindroid_connector_records c WHERE b.collection='bindings' AND c.collection='calls'
+ AND c.data->>'bindingId'=b.id AND c.data->>'terminal'='false';
+UPDATE kindroid_connector_schema SET version=2 WHERE singleton=true;`;
 const SCHEMA_V1 = `CREATE TABLE IF NOT EXISTS kindroid_connector_records (
    collection text NOT NULL CHECK (collection IN ('setups','bindings','calls','turns','callbacks')), id text NOT NULL,
    data jsonb NOT NULL, PRIMARY KEY(collection,id));
@@ -38,11 +48,13 @@ export async function migrateConnectorDatabase(url: string): Promise<void> {
   let client: PoolClient | undefined;
   try {
     client = await pool.connect();
+    let version = 0;
     const existing = await client.query("SELECT to_regclass('kindroid_connector_schema') AS table_name");
     if (existing.rows[0]?.table_name) {
       const current = await client.query('SELECT version FROM kindroid_connector_schema WHERE singleton=true');
       if (current.rows[0]?.version === CONNECTOR_SCHEMA_VERSION) return;
-      throw new Error('schema_version_mismatch');
+      version = current.rows[0]?.version;
+      if (version !== 1) throw new Error('schema_version_mismatch');
     }
     await client.query('BEGIN');
     await client.query("SET LOCAL statement_timeout='30s'");
@@ -50,7 +62,16 @@ export async function migrateConnectorDatabase(url: string): Promise<void> {
     // current-version no-op above is safe while a service is already running.
     const lock = await client.query('SELECT pg_try_advisory_xact_lock(183746,22942) AS acquired');
     if (!lock.rows[0]?.acquired) throw new Error('connector_already_running');
-    await client.query(SCHEMA_V1);
+    // Another completed migrator may have advanced the version since the first read.
+    const lockedTable=await client.query("SELECT to_regclass('kindroid_connector_schema') AS table_name");
+    if(lockedTable.rows[0]?.table_name){
+      const lockedVersion=await client.query('SELECT version FROM kindroid_connector_schema WHERE singleton=true');
+      version=lockedVersion.rows[0]?.version;
+      if(version===CONNECTOR_SCHEMA_VERSION){await client.query('COMMIT');return;}
+      if(version!==1)throw new Error('schema_version_mismatch');
+    }
+    if (version === 0) await client.query(SCHEMA_V1);
+    await client.query(SCHEMA_V2);
     await client.query('COMMIT');
   } catch (error) {
     await client?.query('ROLLBACK').catch(() => {});

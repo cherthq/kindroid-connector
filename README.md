@@ -1,9 +1,10 @@
-# FaceTime Audio for a Kindroid Kin
+# Message and call your Kindroid Kin
 
 This connector pairs one subscriber Kin with a verified Chert phone and line. It
 supports inbound FaceTime Audio, streamed connector speech or native Kindroid
 speech, and separately opted-in callbacks from the owner or the Kin's app action.
-The account API key stays inside Kindroid's service-token field.
+Customer account keys stay inside Kindroid's service-token field. The owner-authorized
+public demo uses a separate server-held key pinned to Gary's existing test Kin.
 
 The private runtime proof passed; see [measured results](docs/runtime-proof-results.md).
 The callable service is implemented and under private acceptance testing. Physical
@@ -29,7 +30,8 @@ Configure the fields in `.env.example` through the deployment secret store or th
 process environment; the service does not automatically load a `.env` file. Generate
 a random 32-byte base64 `SEAL_KEY` and a separate Chert client credential. The Chert
 control plane needs the matching Kindroid routes and reviewed additive migrations.
-Never configure a `kn_` account key on this server.
+Never configure customer `kn_` keys on this server. `KINDROID_DEMO_API_KEY` is reserved
+for the owner-authorized shared demo and is never exposed through a public endpoint.
 
 `SETUP_ENABLED`, `CALLS_ENABLED`, and `OUTBOUND_ENABLED` default off. Public setup
 can be opened with `SETUP_ENABLED=true` while calls remain paused. `PILOT_PROJECT_IDS` is an explicit
@@ -37,7 +39,8 @@ call allowlist even when public setup is open; an empty list permits no calls.
 The database migration is a separate command; runtime startup checks the
 schema and obtains an exclusive database lease. Lost leases stop the process.
 
-See [deployment and acceptance](docs/callable-deployment.md),
+See [simpler onboarding, messaging and demo](docs/simple-connector.md),
+[deployment and acceptance](docs/callable-deployment.md),
 [Chert integration](docs/chert-integration.md), and [runtime protocol](docs/runtime-contract.md).
 The original proof commands below remain available for isolated provider experiments.
 

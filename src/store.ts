@@ -1,7 +1,7 @@
 import { Pool, type PoolClient } from "pg";
 import { CONNECTOR_SCHEMA_VERSION } from "./schema.js";
 
-export type Collection = "setups" | "bindings" | "calls" | "turns" | "callbacks";
+export type Collection = "setups" | "bindings" | "calls" | "turns" | "callbacks" | "messages";
 export interface RecordValue {
   id: string;
   [key: string]: unknown;
@@ -152,12 +152,15 @@ export class MemoryStore implements Store {
     if (
       this.table("calls").has(v.id) ||
       (!v.terminal &&
-        this.table("bindings").get(v.bindingId)?.status !== "ready") ||
+        (this.table("bindings").get(v.bindingId)?.status !== "ready" ||
+         this.table("bindings").get(v.bindingId)?.kindroidBlockedTurnId ||
+         this.table("bindings").get(v.bindingId)?.activeCallId)) ||
       [...this.table("calls").values()].some(
         (row) => row.bindingId === v.bindingId && row.terminal === false,
       )
     )
       return false;
+    if(!v.terminal)this.table('bindings').get(v.bindingId)!.activeCallId=v.id;
     await this.put("calls", v);
     return true;
   }
@@ -338,10 +341,10 @@ export class PostgresStore implements Store {
       // a call claimed after the grant is revoked could never be cleaned up. Tombstones skip it.
       if (!v.terminal) {
         const b = await client.query(
-          "SELECT data->>'status' AS status FROM kindroid_connector_records WHERE collection='bindings' AND id=$1 FOR SHARE",
+          "SELECT data FROM kindroid_connector_records WHERE collection='bindings' AND id=$1 FOR UPDATE",
           [v.bindingId],
         );
-        if (b.rows[0]?.status !== "ready") {
+        if (b.rows[0]?.data.status !== "ready" || b.rows[0]?.data.kindroidBlockedTurnId || b.rows[0]?.data.activeCallId) {
           await client.query("ROLLBACK");
           return false;
         }
@@ -350,6 +353,7 @@ export class PostgresStore implements Store {
         "INSERT INTO kindroid_connector_records(collection,id,data) VALUES('calls',$1,$2) ON CONFLICT DO NOTHING RETURNING id",
         [v.id, JSON.stringify(v)],
       );
+      if(r.rowCount===1&&!v.terminal)await client.query("UPDATE kindroid_connector_records SET data=jsonb_set(data,'{activeCallId}',$2::jsonb) WHERE collection='bindings' AND id=$1",[v.bindingId,JSON.stringify(v.id)]);
       await client.query("COMMIT");
       return r.rowCount === 1;
     } catch (e) {

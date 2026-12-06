@@ -470,6 +470,13 @@ export class ChertControl {
   async registerPairing(token:string,bindingId:string,generation:number):Promise<void>{
     await this.request('POST','/api/v1/kindroid/pairing',{token,body:{binding_id:bindingId,generation}});
   }
+  async messages(token:string,cursor?:string):Promise<{items:Array<{id:string;text:string;created_at:string;cursor:string}>;next_cursor:string}>{
+    return z.object({items:z.array(z.object({id:uuid,text:z.string().max(8000),created_at:z.string(),cursor:z.string().regex(/^\d+$/)})).max(50),next_cursor:z.string().regex(/^\d+$/)}).parse(
+      await this.request('GET','/api/v1/kindroid/messages',{token,body:cursor?{cursor}:{}}));
+  }
+  async sendMessage(token:string,text:string,inReplyTo:string,idempotencyKey:string):Promise<{id:string;state:'sent'|'pending'|'dispatching'|'unknown'|'cancelled'}>{
+    return z.object({id:uuid,state:z.enum(['sent','pending','dispatching','unknown','cancelled'])}).parse(await this.request('POST','/api/v1/kindroid/messages',{token,body:{text,in_reply_to:inReplyTo},idempotencyKey}));
+  }
   async policy(token:string):Promise<import('../models.js').OutboundPolicy>{
     const value=await this.request('GET','/api/v1/kindroid/policy',{token});return policySchema.parse(value);
   }

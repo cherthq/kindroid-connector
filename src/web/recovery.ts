@@ -25,7 +25,8 @@ const messages: Record<string, string> = {
   call_in_progress: 'A call is already in progress. Finish it before starting another.',
   native_disabled: 'Native Kin voice is not available on this connection yet. Use the connector voice.',
   preview_unavailable: 'A preview of this voice is not available yet.',
-  reconciliation_required: 'The last Kin reply is still being confirmed. Calls are paused. If this persists, ask the pilot operator to review the regular Kin chat before reconnecting.',
+  message_paused: 'Messaging is paused because the last reply could not finish. Contact support to review it before trying again; your message will not be sent to your Kin twice.',
+  reconciliation_required: 'The last Kin reply is still being confirmed. Messages and calls are paused. If this persists, contact support to review the Kin chat before retrying.',
 };
 
 export function recoveryMessage(code: string | undefined): string | undefined {

@@ -10,7 +10,7 @@ import type { Binding, Setup, OutboundPolicy } from '../src/models.js';
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>((done) => { resolve = done; }); return { promise, resolve }; }
 async function until(check: () => boolean | Promise<boolean>) { for (let i = 0; i < 100; i += 1) { if (await check()) return; await new Promise((resolve) => setImmediate(resolve)); } throw new Error('condition_not_reached'); }
 
-async function fixture(options: { setupEnabled?: boolean; callsEnabled?: boolean; pilot?: boolean; outboundEnabled?: boolean } = {}) {
+async function fixture(options: { setupEnabled?: boolean; callsEnabled?: boolean; pilot?: boolean; outboundEnabled?: boolean; voiceOptions?:Array<{id:string;label:string;provider:string}> } = {}) {
   const store = new MemoryStore(); const seal = new Sealer(new Map([[1, Buffer.alloc(32, 13)]]));
   const id = randomUUID(); const sessionId = randomUUID(); const projectId = randomUUID(); const lineId = randomUUID();
   const grant: KindroidGrant = { access: 'private-access', refresh: 'private-refresh', expiresAt: Date.now() + 3_600_000, projectId, lineId, phone: '+15555550101' };
@@ -36,11 +36,22 @@ async function fixture(options: { setupEnabled?: boolean; callsEnabled?: boolean
     setPolicy: vi.fn(async (_token: string, policy: Pick<OutboundPolicy, 'enabled' | 'timezone' | 'quietStart' | 'quietEnd'>): Promise<OutboundPolicy> => ({ ...policy, dailyCap: 3, cooldownSeconds: 3600, version: 1 })),
   };
   const hooks = { changed: vi.fn(async () => {}), disconnect: vi.fn(async (_id: string) => {}), callback: vi.fn(async (_id: string) => ({ status: 'preparing' })) };
-  const setup = new SetupService(store, control as unknown as ChertControl, seal, hooks, options.callsEnabled ?? true, new Set(options.pilot === false ? [] : [projectId]), 'https://kindroid.example', options.setupEnabled ?? false, options.outboundEnabled ?? true);
+  const setup = new SetupService(store, control as unknown as ChertControl, seal, hooks, options.callsEnabled ?? true, new Set(options.pilot === false ? [] : [projectId]), 'https://kindroid.example', options.setupEnabled ?? false, options.outboundEnabled ?? true,options.voiceOptions??[]);
   return { store, seal, binding, grant, scope, sessionId, control, hooks, setup };
 }
 
 describe('Kindroid setup and authorization', () => {
+  it('persists only configured voice choices on the owning paired connection', async()=>{
+    const f=await fixture({callsEnabled:false,voiceOptions:[{id:'eleven-george',label:'George',provider:'elevenlabs'},{id:'eleven-sarah',label:'Sarah',provider:'elevenlabs'}]});
+    await f.setup.setVoice(f.sessionId,'connector','eleven-sarah');
+    expect((await f.setup.status(f.sessionId)).voiceChoice).toBe('eleven-sarah');
+    await expect(f.setup.setVoice(f.sessionId,'connector','untrusted-voice-id')).rejects.toThrow('invalid_voice');
+    expect((await f.setup.bindingForSession(f.sessionId)).voiceChoice).toBe('eleven-sarah');
+    await expect(f.setup.setVoice(randomUUID(),'connector','eleven-george')).rejects.toThrow('session_expired');
+    await f.setup.disconnect(f.sessionId);
+    await expect(f.setup.setVoice(f.sessionId,'connector','eleven-george')).rejects.toThrow('connection_disabled');
+  });
+
 
   it('opens public setup with no pilot, pairs without routing, and permits revocation', async () => {
     const f = await fixture({ setupEnabled: true, callsEnabled: false, pilot: false });

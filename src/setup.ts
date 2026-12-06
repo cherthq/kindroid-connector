@@ -31,6 +31,8 @@ export class SetupService {
     readonly origin: string,
     readonly setupEnabled = false,
     readonly outboundEnabled = false,
+    readonly voiceOptions: Array<{id:string;label:string;provider:string}> = [],
+    readonly messagingAvailable = false,
   ) {}
   private pack(id: string, field: string, value: unknown) {
     return this.seal.seal(JSON.stringify(value), fieldAad(id, field));
@@ -247,7 +249,7 @@ export class SetupService {
         if(['disconnecting','disconnected'].includes(current.status))throw new Error('connection_disabled');
         if(current.pairing?.appInstanceId)throw new Error('disconnect_before_repair');
         if(current.pairingGeneration!==b.pairingGeneration)throw new Error('pairing_changed');
-        return {...current,kinId,kinName:name.trim(),voice,pairingGeneration:current.pairingGeneration+1,
+        return {...current,kinId,kinName:name.trim(),voice,messagingEnabled:true,pairingGeneration:current.pairingGeneration+1,
           pairing:{appToken:this.seal.seal(token,fieldAad(b.id,'appToken')),tokenDigest:this.seal.digest(token,'app-token'),
             privateKey:this.seal.seal(privateKey.export({format:'pem',type:'pkcs8'}).toString(),fieldAad(b.id,'privateKey')),
             publicKey:publicKey.export({format:'pem',type:'spki'}).toString(),expiresAt:Date.now()+30*60_000},updatedAt:Date.now()};
@@ -279,7 +281,7 @@ export class SetupService {
       });
     });
   }
-  async setVoice(session:string,voice:VoiceMode){const b=await this.bindingForSession(session);await this.assertIdle(b);if(!['connector','native'].includes(voice))throw new Error('invalid_voice');await this.store.mutate<Binding>('bindings',b.id,c=>{if(['disconnecting','disconnected'].includes(c.status)||c.pairingGeneration!==b.pairingGeneration)throw new Error('connection_disabled');return {...c,voice};});}
+  async setVoice(session:string,voice:VoiceMode,voiceChoice?:string){if(voiceChoice!==undefined&&!this.voiceOptions.some(v=>v.id===voiceChoice))throw new Error('invalid_voice');const b=await this.bindingForSession(session);await this.assertIdle(b);if(!['connector','native'].includes(voice))throw new Error('invalid_voice');await this.store.mutate<Binding>('bindings',b.id,c=>{if(['disconnecting','disconnected'].includes(c.status)||c.pairingGeneration!==b.pairingGeneration)throw new Error('connection_disabled');return {...c,voice,...(voiceChoice!==undefined?{voiceChoice}:{})};});}
   async setPolicy(session:string,policy:Pick<OutboundPolicy,'enabled'|'timezone'|'quietStart'|'quietEnd'>){
     const b=await this.bindingForSession(session);if(b.status!=='ready')throw new Error('pairing_required');
     if(policy.enabled&&(!this.outboundEnabled||!callsAllowed(this.callsEnabled,this.pilotProjects,b.projectId)))throw new Error('calls_paused');
@@ -305,12 +307,15 @@ export class SetupService {
     if(!s.bindingId)return start;const b=await this.store.get<Binding>('bindings',s.bindingId);if(!b)return start;
     if(b.status==='disconnected')return {step:'disconnected'};
     const busy=(await this.store.openCalls<CallRecord>()).some(c=>c.bindingId===b.id);
+    const messageJob=b.pendingMessageId?await this.store.get('messages',b.pendingMessageId):undefined;
+    const messagePaused=messageJob?.state==='failed'||messageJob?.state==='uncertain'||messageJob?.state==='delivery_uncertain';
     const common={projectName:b.projectName,line:this.seal.open(b.line,fieldAad(b.id,'line')),ownerLast4:this.seal.open(b.phone,fieldAad(b.id,'phone')).slice(-4),
-      minutesLeft:b.minutesLeft,kin:b.kinId?{id:b.kinId,name:b.kinName??'Your Kin'}:undefined,voice:b.voice,
+      minutesLeft:b.minutesLeft,kin:b.kinId?{id:b.kinId,name:b.kinName??'Your Kin'}:undefined,voice:b.voice,voiceChoice:b.voiceChoice,voiceOptions:this.voiceOptions,
+      messagingEnabled:this.messagingAvailable&&b.messagingEnabled!==false&&!!b.pairing?.appInstanceId&&!['disconnecting','disconnected','paused'].includes(b.status),
       activationAvailable:callsAllowed(this.callsEnabled,this.pilotProjects,b.projectId)&&!busy&&!b.kindroidBlockedTurnId,
       callsEnabled:callsAllowed(this.callsEnabled,this.pilotProjects,b.projectId)&&b.status==='ready'&&!busy&&!b.kindroidBlockedTurnId,
       outboundAvailable:this.outboundEnabled&&callsAllowed(this.callsEnabled,this.pilotProjects,b.projectId)&&b.status==='ready'&&!busy&&!b.kindroidBlockedTurnId,outbound:b.outbound,
-      nativeEnabled:true,nativePreviewAvailable:false,notice:busy?'call_in_progress':b.kindroidBlockedTurnId?'reconciliation_required':!callsAllowed(this.callsEnabled,this.pilotProjects,b.projectId)?'calls_paused':b.reason};
+      nativeEnabled:true,nativePreviewAvailable:false,notice:busy?'call_in_progress':b.kindroidBlockedTurnId?'reconciliation_required':messagePaused?'message_paused':!callsAllowed(this.callsEnabled,this.pilotProjects,b.projectId)?'calls_paused':b.reason};
     if(b.status==='disconnecting')return {step:'disconnecting',...common};
     if(b.status==='ready')return {step:'ready',...common};
     if(b.pairing)return {step:'pair',...common,appToken:b.pairing.appInstanceId?undefined:this.seal.open(b.pairing.appToken,fieldAad(b.id,'appToken')),bundleDownloadUrl:'/setup/bundle',expiresAt:b.pairing.expiresAt,paired:!!b.pairing.appInstanceId};

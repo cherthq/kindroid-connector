@@ -7,6 +7,7 @@ import type { OutboundPolicy, VoiceMode } from '../models.js';
 import { ChertError } from '../chert/control.js';
 import { ASSETS, ASSET_CACHE } from './assets.js';
 import { page, callLink, dialable } from './pages.js';
+import { demoPage } from './demo.js';
 import { recoveryMessage } from './recovery.js';
 
 export interface WebView {
@@ -23,6 +24,9 @@ export interface WebView {
   outboundAvailable?: boolean;
   kin?: { id: string; name: string };
   voice?: VoiceMode;
+  voiceChoice?: string;
+  voiceOptions?: Array<{id:string;label:string;provider:string}>;
+  messagingEnabled?: boolean;
   nativeEnabled?: boolean;
   nativePreviewAvailable?: boolean;
   outbound?: OutboundPolicy;
@@ -41,12 +45,12 @@ export interface WebServices {
   pollLogin(sessionId: string): Promise<void>;
   selectKin(sessionId: string, id: string, name: string, voice: VoiceMode): Promise<void>;
   activate(sessionId: string): Promise<void>;
-  setVoice(sessionId: string, voice: VoiceMode): Promise<void>;
+  setVoice(sessionId: string, voice: VoiceMode, choice?:string): Promise<void>;
   setPolicy(sessionId: string, policy: PolicyInput): Promise<void>;
   requestCallback(sessionId: string): Promise<unknown>;
   disconnect(sessionId: string): Promise<void>;
   bundle(sessionId: string): Promise<{ filename: string; bytes: Uint8Array }>;
-  voicePreview(sessionId: string): Promise<Uint8Array>;
+  voicePreview(sessionId: string): Promise<Uint8Array | {bytes:Uint8Array;contentType:'audio/wav'}>;
 }
 export interface WebConfig { publicOrigin: string; sessionSecret: string; appRoutes?: Hono }
 type Env = { Variables: { sessionId: string; csrf: string; nonce: string } };
@@ -119,6 +123,7 @@ export function createApp(services: WebServices, config: WebConfig, appRoutes?: 
     if (!dialable(view.line)) view.callsEnabled = false;
     return c.html(page(view, c.get('nonce'), c.get('csrf'), origin));
   });
+  app.get('/demo',c=>c.html(demoPage(c.get('nonce'))));
   app.get('/qr.svg', async (c) => {
     const view = await services.status(c.get('sessionId'));
     if (view.step !== 'ready' || !view.callsEnabled || !dialable(view.line)) return c.notFound();
@@ -144,8 +149,9 @@ export function createApp(services: WebServices, config: WebConfig, appRoutes?: 
   });
   app.get('/voice-preview', async (c) => {
     const view = await services.status(c.get('sessionId'));
-    if (view.step !== 'ready' || (view.voice === 'native' && !view.nativePreviewAvailable)) return c.notFound();
-    return c.body(new Uint8Array(await services.voicePreview(c.get('sessionId'))), 200, { 'content-type': 'audio/mpeg' });
+    if (!['pair','ready'].includes(view.step) || (view.voice === 'native' && !view.nativePreviewAvailable)) return c.notFound();
+    const sample=await services.voicePreview(c.get('sessionId'));
+    return c.body(new Uint8Array(sample instanceof Uint8Array?sample:sample.bytes),200,{'content-type':sample instanceof Uint8Array?'audio/mpeg':sample.contentType});
   });
 
   app.use('/setup/*', bodyLimit({ maxSize: 8192 }));
@@ -171,8 +177,8 @@ export function createApp(services: WebServices, config: WebConfig, appRoutes?: 
   app.post('/setup/activate', async (c) => { await services.activate(c.get('sessionId')); return c.json({ ok: true }); });
   app.post('/setup/voice', async (c) => {
     const input: unknown = await c.req.json();
-    if (!validKeys(input, ['voice']) || !voice(input.voice)) return c.json({ error: 'Choose a call voice.' }, 400);
-    await services.setVoice(c.get('sessionId'), input.voice); return c.json({ ok: true });
+    if (!validKeys(input, ['voice','voiceChoice']) || !voice(input.voice) || (input.voiceChoice!==undefined&&(typeof input.voiceChoice!=='string'||input.voiceChoice.length>80))) return c.json({ error: 'Choose a call voice.' }, 400);
+    await services.setVoice(c.get('sessionId'), input.voice,input.voiceChoice as string|undefined); return c.json({ ok: true });
   });
   app.post('/setup/policy', async (c) => {
     const input: unknown = await c.req.json();

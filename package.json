@@ -20,7 +20,8 @@
     "start": "node dist/src/main.js",
     "dev": "tsx src/main.ts",
     "db:migrate": "node dist/src/migrate.js",
-    "turn:reconcile": "node dist/src/reconcile.js"
+    "turn:reconcile": "node dist/src/reconcile.js",
+    "message:reconcile": "node dist/src/message-reconcile.js"
   },
   "dependencies": {
     "@hono/node-server": "2.1.11",

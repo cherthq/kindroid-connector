@@ -1,3 +1,5 @@
+import { Messages } from './messages.js';
+import { createVoicePreview, getVoiceOptions, resolveVoice } from './voice/provider.js';
 import { callsAllowed } from "./access.js";
 import type { Config } from "./config.js";
 import type { Store } from "./store.js";
@@ -6,6 +8,8 @@ import { Sealer, fieldAad } from "./seal.js";
 import { ChertControl } from "./chert/control.js";
 import { RelayConnection, type RelayState } from "./chert/relay.js";
 import { TurnService } from "./kindroid/turns.js";
+import { DirectDemoTransport } from './kindroid/direct-demo.js';
+import { KindroidDemo } from './kindroid/demo.js';
 import { LiveKitVoice } from "./voice/session.js";
 import { appBundle } from "./bundle.js";
 import { randomUUID } from "node:crypto";
@@ -37,8 +41,11 @@ export function createService(config: Config, store: Store, log: Logger) {
     config.CHERT_KINDROID_CLIENT_SECRET,
   );
   const turns = new TurnService({store,seal});
+  const directDemo = config.DEMO_BINDING_ID&&config.KINDROID_DEMO_API_KEY&&config.KINDROID_DEMO_KIN_ID
+    ? new DirectDemoTransport({store,seal,bindingId:config.DEMO_BINDING_ID,kinId:config.KINDROID_DEMO_KIN_ID,apiKey:config.KINDROID_DEMO_API_KEY}) : undefined;
   const rooms=new LiveKitRooms({url:config.LIVEKIT_URL,apiKey:config.LIVEKIT_API_KEY,apiSecret:config.LIVEKIT_API_SECRET});
-  const voice=new LiveKitVoice({openaiApiKey:config.OPENAI_API_KEY,sttModel:config.VOICE_STT_MODEL,ttsModel:config.VOICE_TTS_MODEL,ttsVoice:config.VOICE_TTS_VOICE,thinkingCueMs:0},log);
+  const voiceSettings={openaiApiKey:config.OPENAI_API_KEY,sttModel:config.VOICE_STT_MODEL,ttsModel:config.VOICE_TTS_MODEL,ttsVoice:config.VOICE_TTS_VOICE,thinkingCueMs:0,elevenLabsApiKey:config.ELEVENLABS_API_KEY,elevenLabsModel:config.ELEVENLABS_MODEL};
+  const voice=new LiveKitVoice(voiceSettings,log);
   const pilotProjects = new Set(config.PILOT_PROJECT_IDS.split(",").map(s=>s.trim()).filter(Boolean));
   const canCall = (b:Binding) => callsAllowed(config.CALLS_ENABLED === "true",pilotProjects,b.projectId);
   const holders = new Map<string, RelayConnection>();
@@ -55,6 +62,7 @@ export function createService(config: Config, store: Store, log: Logger) {
       disconnect: async (id) => {
         holders.get(id)?.stop();
         holders.delete(id);
+        await messages.disconnect(id);
         await calls.disconnect(id);
         await setup.finishDisconnect(id);
       },
@@ -64,9 +72,14 @@ export function createService(config: Config, store: Store, log: Logger) {
     config.PUBLIC_ORIGIN,
     config.SETUP_ENABLED === "true",
     config.OUTBOUND_ENABLED === "true",
+    getVoiceOptions(voiceSettings),
+    config.MESSAGING_ENABLED === "true",
   );
   const calls: Calls=new Calls(store,setup,seal,rooms,voice,turns,{enabled:config.CALLS_ENABLED==='true',pilotProjects,outboundEnabled:config.OUTBOUND_ENABLED==='true',maxSeconds:config.MAX_CALL_SECONDS},log);
+  const messages = new Messages(store,seal,setup,turns,log);
   const appRoutes=turns.appRoutes();
+  appRoutes.route('/',new KindroidDemo({enabled:config.DEMO_ENABLED==='true',bindingId:config.DEMO_BINDING_ID,
+    publicOrigin:config.PUBLIC_ORIGIN,store,turns:directDemo??turns}).routes());
   appRoutes.post('/v1/callbacks',bodyLimit({maxSize:4096}),async c=>{
     if(c.req.header('origin'))return c.json({error:'browser_origin_not_allowed'},403);
     try{
@@ -78,17 +91,18 @@ export function createService(config: Config, store: Store, log: Logger) {
       return c.json(await calls.requestCallback(b.id,input.requestId),202);
     }catch{return c.json({error:'callback_unavailable'},409);}
   });
-  let preview:Buffer|undefined;let previewPending:Promise<Buffer>|undefined;
+  const previews = new Map<string,Promise<{bytes:Uint8Array;contentType:'audio/wav'}>>();
   const app=createApp({
-   status:id=>setup.status(id),startLogin:id=>setup.startLogin(id),pollLogin:id=>setup.pollLogin(id),
-   selectKin:(id,kin,name,mode)=>setup.selectKin(id,kin,name,mode),activate:id=>setup.activate(id),setVoice:(id,mode)=>setup.setVoice(id,mode),
+   status:async id=>{const view=await setup.status(id);return {...view,voiceChoice:resolveVoice(voiceSettings,view.voiceChoice).id};},
+   startLogin:id=>setup.startLogin(id),pollLogin:id=>setup.pollLogin(id),
+   selectKin:(id,kin,name,mode)=>setup.selectKin(id,kin,name,mode),activate:id=>setup.activate(id),setVoice:(id,mode,choice)=>setup.setVoice(id,mode,choice),
    setPolicy:(id,p)=>setup.setPolicy(id,p),requestCallback:id=>setup.requestCallback(id),disconnect:id=>setup.disconnect(id),
    bundle:async id=>appBundle(await setup.bindingForSession(id),config.PUBLIC_ORIGIN),
    voicePreview:async id=>{
     const b=await setup.bindingForSession(id);if(b.voice!=='connector')throw new Error('native_preview_unavailable');
-    if(preview)return preview;
-    previewPending??=(async()=>{const r=await fetch('https://api.openai.com/v1/audio/speech',{method:'POST',headers:{Authorization:`Bearer ${config.OPENAI_API_KEY}`,'Content-Type':'application/json'},body:JSON.stringify({model:config.VOICE_TTS_MODEL,voice:config.VOICE_TTS_VOICE,input:'This is the connector voice you will hear on your Chert call.',response_format:'mp3'}),signal:AbortSignal.timeout(20_000)});if(!r.ok)throw new Error('preview_unavailable');const data=Buffer.from(await r.arrayBuffer());if(data.length>4*1024*1024)throw new Error('preview_unavailable');preview=data;return data;})().finally(()=>{previewPending=undefined;});
-    return previewPending;
+    const selected=resolveVoice(voiceSettings,b.voiceChoice);const key=`${selected.provider}:${selected.model}:${selected.voice}`;
+    let pending=previews.get(key);if(!pending){pending=createVoicePreview(voiceSettings,b.voiceChoice).catch(error=>{previews.delete(key);throw error;});previews.set(key,pending);}
+    return pending;
    },
   },{publicOrigin:config.PUBLIC_ORIGIN,sessionSecret:seal.signingKey().toString('base64url'),appRoutes});
   app.get("/ready", (c) => c.json({ ready: running }, running ? 200 : 503));
@@ -157,6 +171,7 @@ export function createService(config: Config, store: Store, log: Logger) {
       for (const s of await store.list<Setup>("setups"))
         if (s.expiresAt < Date.now()) await store.delete("setups", s.id);
       await sync();
+      if(config.MESSAGING_ENABLED === "true")await messages.tick();
     } catch {
       log.error("maintenance_failed");
     }
@@ -171,6 +186,7 @@ export function createService(config: Config, store: Store, log: Logger) {
     setup,
     calls,
     async start() {
+      if(directDemo){await directDemo.ensureBinding();await directDemo.recover();}
       await turns.recover();
       await calls.recover();
       if(config.CALLS_ENABLED === "true" && pilotProjects.size) await voice.prewarm();
@@ -185,9 +201,10 @@ export function createService(config: Config, store: Store, log: Logger) {
       for (const h of holders.values()) h.stop();
       holders.clear();
       try {
+        await messages.stop();
         await calls.stop();
       } finally {
-        try { await turns.close(); await voice.close(); } finally { await store.close(); }
+        try { await directDemo?.close();await turns.close(); await voice.close(); } finally { await store.close(); }
       }
       })();
     },
