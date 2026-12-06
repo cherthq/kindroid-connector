@@ -5,10 +5,10 @@ iMessage and FaceTime Audio, without a Chert sign-in for visitors. The root page
 now combines phone onboarding, inline browser chat and expandable personal-Kin
 setup. `/demo` redirects to `/#demo`.
 
-- Runtime source: `a5415f8dad8fc5f9deddb1a793247452a1b27031`, pushed; Node 22/24 CI
-  passed (run `47613272465`).
+- Runtime source: `71e7dabc6882807bbc2b711eb55e7acb7acefa23`, pushed; local checks
+  and Node 22/24 CI pass (run `47614523767`).
 - Production: https://connector-production-e16ff86e.up.railway.app/
-- Railway deployment: `0132bb26-93ca-40e7-9535-0b150d23237d`.
+- Railway deployment: `eb944886-da0d-4887-87c7-dd2665469730`, SUCCESS.
 - Flags: setup, messaging, shared demo and `DEMO_PHONE_ENABLED=true`. General
   customer `CALLS_ENABLED=false`, `OUTBOUND_ENABLED=false`, empty pilot allowlist.
 - The previous holder was stopped before replacement; PostgreSQL remains schema 2.
@@ -159,6 +159,52 @@ pre-accept failure credit equals two counted calls. The connected 62-second call
 is not eligible for that credit. No additional quota reset or proof extension
 has been performed. Native process selection during active caller speech remains
 the next diagnostic if the phone also produces silence.
+
+## iPhone hello-code copy flow — December 6
+
+The owner reported that Open iMessage did not prefill the hello code. Apple's
+published Messages URL scheme documents recipient links without message text;
+body prefill is therefore best-effort. The page now explicitly presents Copy
+hello message before Open iMessage and explains pasting when the composer is
+blank. Numeric recipient URLs retain the literal plus sign. Copy feedback
+survives polling, resets for a new code/verification, and handles blocked or late
+clipboard permission failures without showing stale instructions.
+
+All 363 local checks, typecheck and build passed. An independent review found a
+late clipboard rejection race, which was fixed and covered before deployment.
+The line was idle before replacing the holder. Railway started at 05:45:35 UTC,
+relay generation 9 is active, and health/readiness, isolated guest start/poll/end,
+capability isolation and negative Origin/identity checks pass. Chrome confirmed
+the deployed copy instructions. No physical message/call was sent by these
+checks. The owner's old phone verification expired at 05:43:45 UTC; a new signed
+hello is required before the supervised iPhone retry.
+
+## Supervised iPhone retry readiness
+
+The owner requested another test on iPhone. Backend source
+`d55822069de30856db10df50cc8cc6906bb1c733` adds a service-only supervised test
+permit, independently reviewed before application. Migration
+`20261206054224_kindroid_supervised_call_permit` has applied SHA-256
+`e8a434ac32fa3962db16a4738abdb299b5d96bcfe6c2cc0a6cc6aeba32c25d1d`.
+The permit is exact-project/phone, one use, one per UTC day, and expires after
+60 minutes. Issuance requires an owner/admin and current verified guest; admission
+still requires current proof, route, funding and the normal 120-second call bound.
+Only an over-cap admission consumes it, atomically; normal admissions, readiness
+checks and replay do not. It does not reset history, refund used minutes, extend
+phone proof, or increase the existing finite sponsored allocation.
+
+All 23 focused actual PostgreSQL checks passed, including seven permit checks;
+independent review separately ran six before the final reconnect case was added.
+The default backend suite passed 4,064 with 1,455 environment-dependent skips;
+typecheck, lint, docs and hygiene passed. Production RLS/ACL and migration ledger
+were verified. No permit has been issued: the fresh signed hello is still pending.
+The three prior admissions and one failed-call credit are unchanged. No Vercel
+application rebuild or native worker change was needed.
+
+A read-only native observation script is prepared for the next call, sampling
+active audio process identities and capture/publish frame counts and peaks.
+It does not record caller audio or conversation content. Full duplex acceptance
+remains pending the supervised physical iPhone test.
 
 ## Backend and finite allocation
 
