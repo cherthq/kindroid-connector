@@ -225,7 +225,7 @@ describe('setup without pilot call access', () => {
     const html=await (await f.get()).text();
     expect(html).toContain('Setup complete');expect(html).toContain('Calls are paused');
     expect(html).not.toContain('action="/setup/activate"');expect(html).not.toContain('Enable FaceTime Audio');
-    expect(html).toContain('action="/disconnect"');expect(html).not.toContain('facetime-audio:');
+    expect(html).toContain('action="/disconnect"');expect(html).not.toContain('href="facetime-audio:');
     expect((await f.post('/disconnect',{})).status).toBe(200);
     expect(f.services.disconnect).toHaveBeenCalledOnce();
   });

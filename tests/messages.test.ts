@@ -6,7 +6,8 @@ import { Sealer, fieldAad } from '../src/seal.js';
 import type { Binding, CallRecord } from '../src/models.js';
 import type { SetupService } from '../src/setup.js';
 import { TurnService } from '../src/kindroid/turns.js';
-import { ChertControl } from '../src/chert/control.js';
+import { ChertControl,ChertError } from '../src/chert/control.js';
+import {DemoControl} from '../src/chert/demo-control.js';
 import { silentLogger } from '../src/log.js';
 
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done; }); return { promise, resolve }; }
@@ -39,6 +40,18 @@ async function fixture() {
 }
 
 describe('durable Kindroid message worker',()=>{
+  it('does not let the sponsored demo worker process an existing private customer job',async()=>{
+    const f=await fixture();const id=await f.pendingReply();
+    await f.store.mutate<MessageJob>('messages',id,row=>{delete row.reply;row.state='queued';return row;});
+    const demoWorker=new Messages(f.store,f.seal,f.setup as unknown as SetupService,f.turns as unknown as TurnService,silentLogger,randomUUID());
+    await demoWorker.process(f.binding.id,new AbortController().signal);
+    expect(f.turns.streamMessage).not.toHaveBeenCalled();expect(f.control.sendMessage).not.toHaveBeenCalled();expect(f.setup.token).not.toHaveBeenCalled();
+    expect((await f.job()).state).toBe('queued');
+  });
+  it('does not let the ordinary customer worker process a shared demo binding with stale customer fields',async()=>{
+    const f=await fixture();await f.store.mutate<Binding>('bindings',f.binding.id,b=>({...b,kind:'shared-demo'}));
+    await f.process();expect(f.control.messages).not.toHaveBeenCalled();expect(f.turns.streamMessage).not.toHaveBeenCalled();
+  });
   it('delivers once, advances exact cursors only after delivery, and erases job content',async()=>{
     const f=await fixture();await f.process();await f.process();
     const job=await f.job();expect(f.turns.streamMessage).toHaveBeenCalledOnce();expect(f.control.sendMessage).toHaveBeenCalledOnce();
@@ -147,5 +160,46 @@ describe('Chert message delivery response contract',()=>{
   it('rejects a malformed successful delivery receipt',async()=>{
     const control=new ChertControl('https://chert.example',async()=>new Response(JSON.stringify({data:{ok:true}})),'synthetic-client-secret'.repeat(2));
     await expect(control.sendMessage('fka_'+'x'.repeat(43),'Reply',randomUUID(),randomUUID())).rejects.toThrow();
+  });
+});
+
+async function demoFixture(){
+  const f=await fixture();await f.store.mutate<Binding>('bindings',f.binding.id,b=>({...b,kind:'shared-demo',status:'ready',grant:'',pairing:undefined,messagingEnabled:true,scope:{project_id:b.projectId,line_id:b.lineId,binding_id:randomUUID(),binding_epoch:1,instance_id:randomUUID(),connection_generation:1,session_mode:'byor'},connection:'sealed-connection'}));
+  const item={...f.item,state:'received' as const,session_id:randomUUID()};
+  const messages=vi.fn<DemoControl['messages']>(async()=>({items:[item],next_cursor:item.cursor}));
+  const setup={...f.setup,control:{...f.control,messages}};
+  const worker=new Messages(f.store,f.seal,setup as unknown as SetupService,f.turns as unknown as TurnService,silentLogger,f.binding.id);
+  return {...f,item,messages,worker,process:()=>worker.process(f.binding.id,new AbortController().signal)};
+}
+describe('expired sponsored demo inbox work',()=>{
+  it('advances a cancelled receipt with an audit tombstone and never sends it to the Kin',async()=>{
+    const f=await demoFixture();f.messages.mockResolvedValue({items:[{...f.item,state:'cancelled',text:''}],next_cursor:f.item.cursor});
+    await f.process();expect(await f.job()).toMatchObject({state:'skipped',text:'',reason:'guest_session_ended',resolution:{action:'skip'}});
+    expect((await f.saved())?.messageCursor).toBe(f.item.cursor);expect(f.turns.streamMessage).not.toHaveBeenCalled();expect(f.control.sendMessage).not.toHaveBeenCalled();
+  });
+  it('revalidates a queued receipt after a call ends and skips an expired guest before Kin dispatch',async()=>{
+    const f=await demoFixture();const id=await f.pendingReply();await f.store.mutate<MessageJob>('messages',id,row=>{delete row.reply;row.state='queued';return row;});
+    const callId=randomUUID();await f.store.put('calls',{id:callId,bindingId:f.binding.id,terminal:false});await f.process();expect(f.messages).not.toHaveBeenCalled();
+    await f.store.delete('calls',callId);f.messages.mockResolvedValue({items:[{...f.item,state:'cancelled',text:''}],next_cursor:f.item.cursor});await f.process();
+    expect(f.messages).toHaveBeenCalledOnce();expect(f.turns.streamMessage).not.toHaveBeenCalled();expect(f.control.sendMessage).not.toHaveBeenCalled();expect((await f.job()).state).toBe('skipped');
+  });
+  it('does not send a queued message when its current receipt cannot be revalidated',async()=>{
+    const f=await demoFixture();const id=await f.pendingReply();await f.store.mutate<MessageJob>('messages',id,row=>{delete row.reply;row.state='queued';return row;});
+    f.messages.mockResolvedValue({items:[],next_cursor:'0'});await f.process();
+    expect(f.turns.streamMessage).not.toHaveBeenCalled();expect((await f.job()).state).toBe('queued');expect((await f.saved())?.messageCursor).toBeUndefined();
+  });
+  it('erases only the matching direct reply on authoritative expired-session delivery rejection',async()=>{
+    const f=await demoFixture();const id=await f.pendingReply();await f.store.put('turns',{id,bindingId:f.binding.id,purpose:'message',transport:'direct-demo',state:'complete',reply:f.seal.seal('Recovered reply.',fieldAad(id,'reply'))});
+    f.control.sendMessage.mockRejectedValue(new ChertError('forbidden',410,'kindroid_demo_session_expired'));await f.process();
+    expect((await f.job()).state).toBe('skipped');expect((await f.job()).reply).toBeUndefined();expect((await f.store.get('turns',id))?.reply).toBeUndefined();
+    expect((await f.saved())?.messageCursor).toBe(f.item.cursor);expect(f.turns.streamMessage).not.toHaveBeenCalled();
+  });
+  it('does not mistake another HTTP410 for authoritative guest cancellation',async()=>{
+    const f=await demoFixture();await f.pendingReply();f.control.sendMessage.mockRejectedValue(new ChertError('forbidden',410,'other_failure'));
+    await expect(f.process()).rejects.toThrow();expect((await f.job()).state).toBe('sending');expect((await f.job()).reply).toBeTruthy();expect((await f.saved())?.messageCursor).toBeUndefined();
+  });
+  it('responds to oversized incoming text without passing it to Kindroid',async()=>{
+    const f=await demoFixture();f.messages.mockResolvedValue({items:[{...f.item,text:'x'.repeat(4001)}],next_cursor:f.item.cursor});await f.process();
+    expect(f.turns.streamMessage).not.toHaveBeenCalled();expect(f.control.sendMessage).toHaveBeenCalledOnce();expect(f.control.sendMessage.mock.calls[0]?.[1]).toContain('shorter message');expect((await f.job()).state).toBe('sent');
   });
 });

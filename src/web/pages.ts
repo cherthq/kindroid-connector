@@ -1,6 +1,7 @@
 import { LOGO, PREVIEW, PREVIEW_SIZE } from './assets.js';
 import { style } from './styles.js';
 import type { WebView } from './app.js';
+import {demoSection, DEMO_STYLE, DEMO_SCRIPT, DEMO_PHONE_SCRIPT} from './demo.js';
 
 export const esc = (value: string): string => value.replace(/[&<>"']/g, (c) =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
@@ -111,7 +112,7 @@ export function page(view: WebView, nonce: string, csrf: string, origin: string)
     case 'ready': body = ready(view); break;
     case 'disconnecting': body = '<h1>Disconnecting</h1><p class="lead">New work is blocked. We are ending active media and revoking the connection.</p><p class="hint" role="status">This page updates when cleanup finishes.</p>'; break;
     case 'disconnected': body = `<h1>Disconnected</h1><p class="lead">Your Kin no longer receives calls through this connection.</p><p class="hint">In Kindroid Apps, remove the calling app and its saved Chert and Kindroid service-token permissions. Conversations already saved in Kindroid remain there.</p>${form('/setup/start', submit('Set up again'))}`; break;
-    default: body = `<h1>Your Kin, in Messages</h1><p class="lead">Text your existing Kindroid Kin from your iPhone. Choose a voice for FaceTime Audio, with the same Kin and conversation.</p><div class="actions"><a class="btn" href="/demo">Chat with Gary's Kin</a></div><div class="box"><h2>Start with your verified iPhone</h2><p class="hint">Sign in, text the hello code to verify your phone, then pair your Kin. Calls from your Kin are a separate opt-in and start off.</p></div>${view.setupAvailable===false?'<p class="hint">Setup will open when the private phone test resumes.</p>':form('/setup/start', submit('Connect Chert'))}<p class="hint">Use an eligible existing line or a Chert trial line. Limits are shown before you call.</p>`;
+    default: body = `<h1>Connect your own Kin</h1><p class="lead">Text your existing Kindroid Kin from your iPhone. Choose a voice for FaceTime Audio, with the same Kin and conversation.</p><div class="box"><h2>Start with your verified iPhone</h2><p class="hint">Sign in, text the hello code to verify your phone, then pair your Kin. Calls from your Kin are a separate opt-in and start off.</p></div>${view.setupAvailable===false?'<p class="hint">Setup will open when the private phone test resumes.</p>':form('/setup/start', submit('Connect Chert'))}<p class="hint">Use an eligible existing line or a Chert trial line. Limits are shown before you call.</p>`;
   }
   const canonical = new URL('/', origin).href;
   const preview = new URL(PREVIEW.src, origin).href;
@@ -123,9 +124,9 @@ export function page(view: WebView, nonce: string, csrf: string, origin: string)
 <meta name="description" content="${description}"><link rel="canonical" href="${esc(canonical)}"><link rel="icon" type="image/png" href="${esc(PREVIEW.src)}">
 <meta property="og:type" content="website"><meta property="og:site_name" content="Kindroid on Chert"><meta property="og:title" content="${title}"><meta property="og:description" content="${description}"><meta property="og:url" content="${esc(canonical)}"><meta property="og:image" content="${esc(preview)}"><meta property="og:image:type" content="image/png"><meta property="og:image:width" content="${PREVIEW_SIZE.width}"><meta property="og:image:height" content="${PREVIEW_SIZE.height}"><meta property="og:image:alt" content="${alt}">
 <meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="${title}"><meta name="twitter:description" content="${description}"><meta name="twitter:image" content="${esc(preview)}"><meta name="twitter:image:alt" content="${alt}">
-<script nonce="${esc(nonce)}">try{var t=localStorage.getItem('kindroid-theme');if(t==='light'||t==='dark')document.documentElement.dataset.theme=t;}catch{}</script><style nonce="${esc(nonce)}">${style}${extraStyle}</style></head>
-<body data-step="${view.step}" data-poll="${poll ? 'true' : 'false'}"><div class="frame"><header class="bar"><div class="brand"><img src="${esc(LOGO.src)}" width="1182" height="247" alt="Chert"><span>Kindroid</span></div><button class="theme" id="theme" type="button" aria-label="Switch color theme">◐</button></header><aside class="art" aria-hidden="true"><img src="${esc(PREVIEW.src)}" alt=""><div class="caption"><h2>Your Kin, on your phone.</h2><p>The conversation continues.</p></div></aside><main class="panel"><div class="content">${STEP[view.step] ? `<p class="step">${STEP[view.step]}</p>` : ''}${view.projectName ? `<p class="hint">${esc(view.projectName)}</p>` : ''}${view.notice ? `<p class="notice" role="status">${esc(view.notice)}</p>` : ''}${body}<p id="form-error" class="error" role="alert"></p><noscript><p class="notice">Enable JavaScript to connect and manage your Kin.</p></noscript></div><footer class="notes">Your conversation stays in Kindroid. Chert carries your messages and calls. Only your verified phone can use this connection; your Kindroid API key stays with Kindroid.</footer></main></div>
-<script nonce="${esc(nonce)}">${SCRIPT}</script></body></html>`;
+<script nonce="${esc(nonce)}">try{var t=localStorage.getItem('kindroid-theme');if(t==='light'||t==='dark')document.documentElement.dataset.theme=t;}catch{}</script><style nonce="${esc(nonce)}">${style}${extraStyle}${DEMO_STYLE}</style></head>
+<body data-step="${view.step}" data-poll="${poll ? 'true' : 'false'}"><div class="frame"><header class="bar"><div class="brand"><img src="${esc(LOGO.src)}" width="1182" height="247" alt="Chert"><span>Kindroid</span></div><button class="theme" id="theme" type="button" aria-label="Switch color theme">◐</button></header><aside class="art" aria-hidden="true"><img src="${esc(PREVIEW.src)}" alt=""><div class="caption"><h2>Your Kin, on your phone.</h2><p>The conversation continues.</p></div></aside><main class="panel"><div class="content">${demoSection()}<details class="own-kin" id="your-kin" ${view.step!=='start'?'open':''}><summary>Connect your own Kin</summary>${STEP[view.step] ? `<p class="step">${STEP[view.step]}</p>` : ''}${view.projectName ? `<p class="hint">${esc(view.projectName)}</p>` : ''}${view.notice ? `<p class="notice" role="status">${esc(view.notice)}</p>` : ''}${body.replaceAll('<h1','<h2').replaceAll('</h1>','</h2>')}<p id="form-error" class="error" role="alert"></p><noscript><p class="notice">Enable JavaScript to connect and manage your Kin.</p></noscript></details></div><footer class="notes">Demo chats use Gary's shared test Kin. Your own Kin's connection is private to your verified phone, and its API key stays in Kindroid.</footer></main></div>
+<script nonce="${esc(nonce)}">${SCRIPT}</script><script nonce="${esc(nonce)}">${DEMO_SCRIPT}</script><script nonce="${esc(nonce)}">${DEMO_PHONE_SCRIPT}</script></body></html>`;
 }
 
 const SCRIPT = `(() => {
@@ -143,7 +144,7 @@ async function post(path, data) {
   if (!response.ok) throw new Error(typeof result.error === 'string' ? result.error : 'This step could not finish. Try again.');
   return result;
 }
-document.querySelectorAll('form').forEach(form => form.addEventListener('submit', async event => {
+document.querySelectorAll('form[action]').forEach(form => form.addEventListener('submit', async event => {
   event.preventDefault(); if (busy) return; busy = true; error.textContent = '';
   const controls = Array.from(form.querySelectorAll('button')); controls.forEach(button => { button.disabled = true; });
   const data = Object.fromEntries(new FormData(form));
@@ -157,7 +158,7 @@ copy?.addEventListener('click', async () => {
   catch { error.textContent = 'Select and copy the pairing credential from its field.'; document.querySelector('#pair-token').select(); }
 });
 async function refresh() {
-  if (busy || document.hidden || document.querySelector('input:focus')) { setTimeout(refresh, 5000); return; }
+  if (busy || document.hidden || document.querySelector('input:focus,textarea:focus') || document.querySelector('#chat')?.childElementCount) { setTimeout(refresh, 5000); return; }
   try { if (document.body.dataset.step === 'signin') await post('/setup/poll', {}); location.reload(); }
   catch { error.textContent = 'Connection status could not refresh. Check again when you are ready.'; }
 }

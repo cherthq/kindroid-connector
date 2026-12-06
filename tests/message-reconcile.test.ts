@@ -17,6 +17,16 @@ async function fixture(){
   return {store,seal,bindingId,messageId,outboundId,now,input,run};
 }
 describe('reviewed message reconciliation',()=>{
+  it('resolves a matching sponsored direct-demo job without inventing an app pairing generation',async()=>{
+    const f=await fixture();await f.store.mutate('bindings',f.bindingId,row=>({...row,kind:'shared-demo'}));
+    await f.store.mutate('turns',f.messageId,row=>{delete row.generation;return {...row,transport:'direct-demo'};});
+    await f.run({action:'confirm-delivered'});expect((await f.store.get('messages',f.messageId))?.state).toBe('sent');
+    expect((await f.store.get('turns',f.messageId))?.reply).toBeUndefined();
+  });
+  it('does not use direct-demo compatibility to bypass a customer turn generation mismatch',async()=>{
+    const f=await fixture();await f.store.mutate('turns',f.messageId,row=>{delete row.generation;return {...row,transport:'direct-demo'};});
+    await expect(f.run()).rejects.toThrow('message_turn_missing');
+  });
   it.each(['skip','confirm-delivered'] as const)('atomically resolves %s, retains receipt identity, and clears private content',async action=>{
     const f=await fixture();await f.run({action});
     expect(await f.store.get('messages',f.messageId)).toMatchObject({state:action==='skip'?'skipped':'sent',outboundId:f.outboundId,text:'',resolution:{action,at:f.now}});

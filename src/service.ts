@@ -1,4 +1,6 @@
 import { Messages } from './messages.js';
+import {PhoneDemo} from './phone-demo.js';
+import {DemoControl} from './chert/demo-control.js';
 import { createVoicePreview, getVoiceOptions, resolveVoice } from './voice/provider.js';
 import { callsAllowed } from "./access.js";
 import type { Config } from "./config.js";
@@ -47,7 +49,7 @@ export function createService(config: Config, store: Store, log: Logger) {
   const voiceSettings={openaiApiKey:config.OPENAI_API_KEY,sttModel:config.VOICE_STT_MODEL,ttsModel:config.VOICE_TTS_MODEL,ttsVoice:config.VOICE_TTS_VOICE,thinkingCueMs:0,elevenLabsApiKey:config.ELEVENLABS_API_KEY,elevenLabsModel:config.ELEVENLABS_MODEL};
   const voice=new LiveKitVoice(voiceSettings,log);
   const pilotProjects = new Set(config.PILOT_PROJECT_IDS.split(",").map(s=>s.trim()).filter(Boolean));
-  const canCall = (b:Binding) => callsAllowed(config.CALLS_ENABLED === "true",pilotProjects,b.projectId);
+  const canCall = (b:Binding) => b.kind!=='shared-demo' && callsAllowed(config.CALLS_ENABLED === "true",pilotProjects,b.projectId);
   const holders = new Map<string, RelayConnection>();
   const serial = new Serial();
   let running = false;
@@ -77,6 +79,7 @@ export function createService(config: Config, store: Store, log: Logger) {
   );
   const calls: Calls=new Calls(store,setup,seal,rooms,voice,turns,{enabled:config.CALLS_ENABLED==='true',pilotProjects,outboundEnabled:config.OUTBOUND_ENABLED==='true',maxSeconds:config.MAX_CALL_SECONDS},log);
   const messages = new Messages(store,seal,setup,turns,log);
+  const phoneDemo=config.DEMO_ENABLED==='true'&&config.DEMO_PHONE_ENABLED==='true'&&directDemo&&config.DEMO_BINDING_ID?new PhoneDemo({bindingId:config.DEMO_BINDING_ID,control:new DemoControl(config.CHERT_ORIGIN,config.CHERT_KINDROID_CLIENT_SECRET),store,seal,log,rooms,voice,turns:directDemo,relayOrigin:config.CHERT_RELAY_ORIGIN}):undefined;
   const appRoutes=turns.appRoutes();
   appRoutes.route('/',new KindroidDemo({enabled:config.DEMO_ENABLED==='true',bindingId:config.DEMO_BINDING_ID,
     publicOrigin:config.PUBLIC_ORIGIN,store,turns:directDemo??turns}).routes());
@@ -93,6 +96,8 @@ export function createService(config: Config, store: Store, log: Logger) {
   });
   const previews = new Map<string,Promise<{bytes:Uint8Array;contentType:'audio/wav'}>>();
   const app=createApp({
+   demoPhoneStatus:async id=>phoneDemo?phoneDemo.status(id):{available:false,verified:false,canCall:false},
+   startDemoPhone:async id=>{if(!phoneDemo)throw new Error('demo_unavailable');return phoneDemo.begin(id);},
    status:async id=>{const view=await setup.status(id);return {...view,voiceChoice:resolveVoice(voiceSettings,view.voiceChoice).id};},
    startLogin:id=>setup.startLogin(id),pollLogin:id=>setup.pollLogin(id),
    selectKin:(id,kin,name,mode)=>setup.selectKin(id,kin,name,mode),activate:id=>setup.activate(id),setVoice:(id,mode,choice)=>setup.setVoice(id,mode,choice),
@@ -171,6 +176,7 @@ export function createService(config: Config, store: Store, log: Logger) {
       for (const s of await store.list<Setup>("setups"))
         if (s.expiresAt < Date.now()) await store.delete("setups", s.id);
       await sync();
+      await phoneDemo?.tick();
       if(config.MESSAGING_ENABLED === "true")await messages.tick();
     } catch {
       log.error("maintenance_failed");
@@ -189,7 +195,8 @@ export function createService(config: Config, store: Store, log: Logger) {
       if(directDemo){await directDemo.ensureBinding();await directDemo.recover();}
       await turns.recover();
       await calls.recover();
-      if(config.CALLS_ENABLED === "true" && pilotProjects.size) await voice.prewarm();
+      if((config.CALLS_ENABLED === "true" && pilotProjects.size)||phoneDemo) await voice.prewarm();
+      if(phoneDemo)await phoneDemo.start().catch(()=>log.warn('demo_phone_unavailable'));
       running = true;
       await sync();
       void tick();
@@ -201,6 +208,7 @@ export function createService(config: Config, store: Store, log: Logger) {
       for (const h of holders.values()) h.stop();
       holders.clear();
       try {
+        await phoneDemo?.stop();
         await messages.stop();
         await calls.stop();
       } finally {

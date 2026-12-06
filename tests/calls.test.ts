@@ -11,6 +11,7 @@ import type { Incoming, Cancel, Lifecycle } from '../src/chert/protocol.js';
 import { ChertError } from '../src/chert/control.js';
 import type { VoiceCallSpec } from '../src/voice/session.js';
 import { TurnService } from '../src/kindroid/turns.js';
+import { DirectDemoTransport } from '../src/kindroid/direct-demo.js';
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -90,6 +91,90 @@ async function fixture(realTurns = false) {
   const record = (id: string) => store.get<CallRecord>('calls', id);
   return { store, seal, binding, owner, remoteCallId, control, setup, roomFor, rooms, handle, voice, turns, actualTurns, appDeliveries, config, calls, offer, cancel, record };
 }
+
+describe('separate shared-demo call admission',()=>{
+ async function guestFixture(){
+  const f=await fixture();const expiresAt=Date.now()+90_000;
+  await f.store.mutate<Binding>('bindings',f.binding.id,b=>({...b,kind:'shared-demo',pairing:undefined,phone:'',ownerDigest:''}));
+  const authorize=vi.fn(async(_binding:Binding,_incoming:Incoming)=>({expiresAt}));
+  const authorizeActive=vi.fn(async(_binding:Binding,_callId:string)=>({expiresAt}));
+  f.config.demo={bindingId:f.binding.id,authorize,authorizeActive};
+  const offer=f.offer();offer.from={type:'phone_number',value:'+15555550202'};
+  return {...f,authorize,authorizeActive,expiresAt,incoming:offer};
+ }
+ it('admits only a backend-authorized guest without requiring private-app pairing or an owner phone',async()=>{
+  const f=await guestFixture();expect((await f.calls.incoming(f.binding.id,f.incoming)).action).toBe('accept');
+  expect(f.authorize).toHaveBeenCalledTimes(2);expect(f.authorize.mock.calls[0]![1]).toEqual(f.incoming);
+  const row=await f.record(f.incoming.call_id);expect(row!.expiresAt).toBeLessThanOrEqual(f.expiresAt);
+  expect(f.control.lines).toHaveBeenCalledOnce();expect(f.control.allowance).toHaveBeenCalled();expect(f.voice.start).toHaveBeenCalledOnce();
+  expect((await f.store.get<Binding>('bindings',f.binding.id))?.pairing).toBeUndefined();
+ });
+ it('caps demo calls at 120 seconds even with a longer guest session and allowance',async()=>{
+  const f=await guestFixture();f.authorize.mockResolvedValue({expiresAt:Date.now()+600_000});const before=Date.now();
+  expect((await f.calls.incoming(f.binding.id,f.incoming)).action).toBe('accept');
+  expect((await f.record(f.incoming.call_id))!.expiresAt).toBeLessThanOrEqual(before+120_100);
+ });
+ it.each(['denied','expired','invalid-expiry','wrong-binding','wrong-kind','video','different-scope'])('rejects %s before media starts',async reason=>{
+  const f=await guestFixture();
+  if(reason==='denied')f.authorize.mockRejectedValue(new Error('unverified_guest'));
+  if(reason==='expired')f.authorize.mockResolvedValue({expiresAt:Date.now()-1});
+  if(reason==='invalid-expiry')f.authorize.mockResolvedValue({expiresAt:Infinity});
+  if(reason==='wrong-binding')f.config.demo!.bindingId=randomUUID();
+  if(reason==='wrong-kind')await f.store.mutate<Binding>('bindings',f.binding.id,b=>({...b,kind:undefined}));
+  if(reason==='video')f.incoming.media.video=true;
+  if(reason==='different-scope')f.incoming.binding_epoch+=1;
+  expect((await f.calls.incoming(f.binding.id,f.incoming)).action).toBe('decline');expect(f.rooms.create).not.toHaveBeenCalled();expect(f.voice.start).not.toHaveBeenCalled();
+ });
+ it('rechecks guest authorization after media joins and before an accepted-offer replay',async()=>{
+  const f=await guestFixture();f.authorize.mockResolvedValueOnce({expiresAt:f.expiresAt}).mockRejectedValue(new Error('guest_revoked'));
+  expect((await f.calls.incoming(f.binding.id,f.incoming)).action).toBe('decline');expect(f.rooms.delete).toHaveBeenCalledOnce();
+  const g=await guestFixture();expect((await g.calls.incoming(g.binding.id,g.incoming)).action).toBe('accept');g.authorize.mockRejectedValue(new Error('guest_revoked'));
+  expect((await g.calls.incoming(g.binding.id,g.incoming)).action).toBe('decline');expect(g.rooms.create).toHaveBeenCalledOnce();
+ });
+ it('does not bypass the project pilot or accidentally enable demo outbound calls',async()=>{
+  const f=await guestFixture();f.config.pilotProjects=new Set();
+  expect((await f.calls.incoming(f.binding.id,f.incoming)).action).toBe('decline');expect(f.authorize).not.toHaveBeenCalled();
+  await expect(f.calls.requestCallback(f.binding.id)).rejects.toThrow('outbound_disabled');expect(f.control.callback).not.toHaveBeenCalled();
+ });
+ it('keeps shared bindings out of the normal customer admission path',async()=>{
+  const f=await fixture();await f.store.mutate<Binding>('bindings',f.binding.id,b=>({...b,kind:'shared-demo'}));
+  expect((await f.calls.incoming(f.binding.id,f.offer())).action).toBe('decline');expect(f.rooms.create).not.toHaveBeenCalled();
+ });
+ it('ends an already active call when its guest authorization is revoked',async()=>{
+  vi.useFakeTimers();try{
+   const f=await guestFixture();f.control.callReadiness.mockResolvedValue('ready');
+   expect((await f.calls.incoming(f.binding.id,f.incoming)).action).toBe('accept');
+   await until(async()=>(await f.record(f.incoming.call_id))?.state==='active');
+   expect(f.authorizeActive).toHaveBeenCalledOnce();expect(f.voice.start.mock.calls[0]![0].greeting).toContain('shared demo conversation');
+   f.authorizeActive.mockRejectedValue(new Error('revoked'));await vi.advanceTimersByTimeAsync(5001);
+   await until(async()=>!!(await f.record(f.incoming.call_id))?.terminal);
+   expect((await f.record(f.incoming.call_id))?.reason).toBe('guest_revoked');expect(f.setup.cleanupCall).toHaveBeenCalledOnce();expect(f.rooms.delete).toHaveBeenCalledOnce();
+  }finally{vi.useRealTimers();}
+ });
+ it('fails closed when live guest authorization is unavailable',async()=>{
+  const f=await guestFixture();f.authorizeActive.mockRejectedValue(new Error('network'));
+  await f.calls.incoming(f.binding.id,f.incoming);await until(async()=>!!(await f.record(f.incoming.call_id))?.terminal);
+  expect(f.handle.greet).not.toHaveBeenCalled();expect((await f.record(f.incoming.call_id))?.reason).toBe('guest_revoked');
+ });
+ it.each(['customer','demo'])('keeps %s lifecycle cleanup isolated from the other manager',async manager=>{
+  const f=manager==='customer'?await fixture():await guestFixture();const otherId=randomUUID();
+  await f.store.put<Binding>('bindings',{...f.binding,id:otherId,kind:manager==='customer'?'shared-demo':undefined});
+  const callId=randomUUID();const other:CallRecord={id:callId,bindingId:otherId,requestId:randomUUID(),scope:f.binding.scope!,createdAt:0,expiresAt:0,state:'accepted',terminal:false,roomName:'other-room',callerDigest:'other',direction:'inbound'};await f.store.put('calls',other);
+  await f.calls.end(callId,'wrong-manager');await f.calls.retryCleanup();await f.calls.recover();await f.calls.stop();
+  expect(await f.record(callId)).toEqual(other);expect(f.setup.cleanupCall).not.toHaveBeenCalled();expect(f.rooms.delete).not.toHaveBeenCalled();
+ });
+ it('connects an admitted real call record to the fixed-Kin direct transport',async()=>{
+  const f=await guestFixture();const fetcher=vi.fn<typeof fetch>(async()=>new Response('Shared Kin answer.'));
+  const direct=new DirectDemoTransport({store:f.store,seal:f.seal,bindingId:f.binding.id,kinId:'test-kin',apiKey:'kn_synthetic',fetch:fetcher});cleanups.push(()=>direct.close());await direct.ensureBinding();
+  f.turns.stream.mockImplementation(async function*(binding,call,text,_voice,signal){for await(const output of direct.stream(binding,call,text,'connector',signal)){if(output.type==='phrase')yield output;}});f.turns.cancelCall.mockImplementation(call=>direct.cancelCall(call));
+  expect((await f.calls.incoming(f.binding.id,f.incoming)).action).toBe('accept');
+  const spec=f.voice.start.mock.calls[0]![0];const outputs=[];for await(const output of spec.reply('Spoken demo question',new AbortController().signal))outputs.push(output);
+  expect(outputs).toEqual([{type:'phrase',text:'Shared Kin answer.'}]);expect(fetcher).toHaveBeenCalledOnce();
+  const call=await f.record(f.incoming.call_id);expect(call?.bindingId).toBe(f.binding.id);expect(call?.kindroidTurnId).toBeUndefined();
+  await expect(direct.streamMessage(f.binding.id,randomUUID(),'Overlapping browser message')[Symbol.asyncIterator]().next()).rejects.toThrow('call_in_progress');
+  await f.calls.end(f.incoming.call_id,'done');expect((await f.record(f.incoming.call_id))?.terminal).toBe(true);expect(await direct.isReady(f.binding.id)).toBe(true);
+ });
+});
 
 describe('inbound Kindroid call bridge', () => {
 

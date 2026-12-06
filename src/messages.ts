@@ -3,8 +3,10 @@ import type { Binding, CallRecord } from './models.js';
 import type { Store, RecordValue } from './store.js';
 import { Sealer, fieldAad } from './seal.js';
 import type { SetupService } from './setup.js';
-import type { TurnService, TurnRecord } from './kindroid/turns.js';
+import type { TurnRecord } from './kindroid/turns.js';
+import type {ConversationTransport} from './kindroid/demo-bridge.js';
 import type { Logger } from './log.js';
+import {ChertError} from './chert/control.js';
 
 export interface MessageJob extends RecordValue {
  id:string;bindingId:string;generation:number;inboundId:string;cursor:string;
@@ -15,8 +17,8 @@ export interface MessageJob extends RecordValue {
 export class Messages {
  private stopped=false;
  private active=new Map<string,{abort:AbortController;work:Promise<void>}>();
- constructor(private store:Store,private seal:Sealer,private setup:SetupService,private turns:TurnService,private log:Logger){}
- private eligible(b:Binding|undefined):b is Binding{return !!b&&!!b.grant&&b.messagingEnabled!==false&&['setup','ready'].includes(b.status)&&!!b.pairing?.appInstanceId&&!!b.pairing.webhook;}
+ constructor(private store:Store,private seal:Sealer,private setup:Pick<SetupService,'control'|'token'>,private turns:ConversationTransport,private log:Logger,private demoBindingId?:string){}
+ private eligible(b:Binding|undefined):b is Binding{if(this.demoBindingId)return !!b&&b.id===this.demoBindingId&&b.kind==='shared-demo'&&b.status==='ready'&&b.messagingEnabled===true&&!!b.scope&&!!b.connection;return !!b&&b.kind!=='shared-demo'&&!!b.grant&&b.messagingEnabled!==false&&['setup','ready'].includes(b.status)&&!!b.pairing?.appInstanceId&&!!b.pairing.webhook;}
  async tick(){
   if(this.stopped)return;
   for(const b of await this.store.list<Binding>('bindings')){
@@ -45,12 +47,21 @@ export class Messages {
     current.pendingMessageId=id;tx.put('bindings',current);tx.put('messages',row);return row;
    });
    if(!job)return;
+   if(this.demoBindingId&&item.state==='cancelled'){await this.skip(job,'guest_session_ended');return;}
+   if(this.demoBindingId&&item.text.length>4000)job=await this.store.mutate<MessageJob>('messages',job.id,row=>({...row,reply:this.seal.seal('Please send a shorter message (up to 4,000 characters) so Leilani can reply.',fieldAad(row.id,'reply')),state:'sending'}));
   }
   if(job.bindingId!==bindingId||job.generation!==b.pairingGeneration||['sent','skipped','failed','delivery_uncertain'].includes(job.state))return;
   if(!job.reply){
    let result=await this.turns.messageResult(bindingId,job.id);
    if(!result){
     if(signal.aborted)return;
+    if(this.demoBindingId){
+     // A queued job may outlive a call or its guest session. Recheck before Kin mutation.
+     const page=await this.setup.control.messages(await this.setup.token(bindingId),b.messageCursor);
+     const receipt=page.items.find(item=>item.id===job!.inboundId&&item.cursor===job!.cursor);
+     if(!receipt)return;
+     if(receipt.state==='cancelled'){await this.skip(job,'guest_session_ended');return;}
+    }
     try{for await(const _ of this.turns.streamMessage(bindingId,job.id,this.seal.open(job.text,fieldAad(job.id,'text')),signal)){/* reply is sealed by TurnService before completion */}}
     catch{/* inspect durable outcome before deciding whether a retry is safe */}
     result=await this.turns.messageResult(bindingId,job.id);
@@ -69,7 +80,9 @@ export class Messages {
   const token=await this.setup.token(bindingId);
   b=await this.store.get<Binding>('bindings',bindingId);
   if(!this.eligible(b)||b.pairingGeneration!==job.generation||signal.aborted||this.stopped||(await this.store.openCalls<CallRecord>()).some(c=>c.bindingId===bindingId))return;
-  const delivery=await this.setup.control.sendMessage(token,this.seal.open(job.reply!,fieldAad(job.id,'reply')),job.inboundId,job.id);
+  let delivery;
+  try{delivery=await this.setup.control.sendMessage(token,this.seal.open(job.reply!,fieldAad(job.id,'reply')),job.inboundId,job.id);}
+  catch(error){if(this.demoBindingId&&error instanceof ChertError&&error.status===410&&error.code==='kindroid_demo_session_expired'){await this.skip(job,'guest_session_ended');return;}throw error;}
   if(delivery.state!=='sent'){
     await this.store.mutate<MessageJob>('messages',job.id,row=>({...row,outboundId:delivery.id,state:delivery.state==='unknown'?'delivery_uncertain':delivery.state==='cancelled'?'failed':'sending'}));
     return;
@@ -78,8 +91,18 @@ export class Messages {
    const current=tx.get<Binding>('bindings',bindingId);const row=tx.get<MessageJob>('messages',job!.id)!;
    row.state='sent';row.text='';delete row.reply;tx.put('messages',row);
    const turn=tx.get<TurnRecord>('turns',row.id);
-   if(turn?.purpose==='message'&&turn.bindingId===bindingId&&turn.generation===row.generation){delete turn.reply;tx.put('turns',turn);}
+   if(turn?.purpose==='message'&&turn.bindingId===bindingId&&(turn.generation===row.generation||(turn.transport==='direct-demo'&&current?.kind==='shared-demo'&&current.id===this.demoBindingId))){delete turn.reply;tx.put('turns',turn);}
    if(current?.pendingMessageId===row.id&&current.pairingGeneration===row.generation){current.messageCursor=row.cursor;delete current.pendingMessageId;tx.put('bindings',current);}
   });
  }
+ private async skip(job:MessageJob,reason:string){
+  await this.store.transaction([{collection:'bindings',id:job.bindingId},{collection:'messages',id:job.id},{collection:'turns',id:job.id}],tx=>{
+   const b=tx.get<Binding>('bindings',job.bindingId);const row=tx.get<MessageJob>('messages',job.id);
+   if(!b||!row||b.id!==this.demoBindingId||b.kind!=='shared-demo'||b.pendingMessageId!==row.id||b.pairingGeneration!==row.generation)return;
+   row.state='skipped';row.text='';delete row.reply;row.resolution={action:'skip',at:Date.now()};row.reason=reason;tx.put('messages',row);
+   const turn=tx.get<TurnRecord>('turns',row.id);if(turn?.bindingId===b.id&&turn.transport==='direct-demo'&&turn.state==='complete'){delete turn.reply;tx.put('turns',turn);}
+   b.messageCursor=row.cursor;delete b.pendingMessageId;tx.put('bindings',b);
+  });
+ }
+
 }

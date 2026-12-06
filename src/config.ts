@@ -11,6 +11,7 @@ const schema=z.object({
  SETUP_ENABLED:z.enum(['true','false']).default('false'),
  MESSAGING_ENABLED:z.enum(['true','false']).default('false'),
  DEMO_ENABLED:z.enum(['true','false']).default('false'),
+ DEMO_PHONE_ENABLED:z.enum(['true','false']).default('false'),
  DEMO_BINDING_ID:z.string().uuid().optional(),
  KINDROID_DEMO_API_KEY:z.string().regex(/^kn_[A-Za-z0-9-]+$/).optional(),
  KINDROID_DEMO_KIN_ID:z.string().regex(/^[A-Za-z0-9_-]{1,128}$/).optional(),

@@ -470,7 +470,7 @@ export class ChertControl {
   async registerPairing(token:string,bindingId:string,generation:number):Promise<void>{
     await this.request('POST','/api/v1/kindroid/pairing',{token,body:{binding_id:bindingId,generation}});
   }
-  async messages(token:string,cursor?:string):Promise<{items:Array<{id:string;text:string;created_at:string;cursor:string}>;next_cursor:string}>{
+  async messages(token:string,cursor?:string):Promise<{items:Array<{id:string;text:string;created_at:string;cursor:string;state?:'received'|'cancelled'}>;next_cursor:string}>{
     return z.object({items:z.array(z.object({id:uuid,text:z.string().max(8000),created_at:z.string(),cursor:z.string().regex(/^\d+$/)})).max(50),next_cursor:z.string().regex(/^\d+$/)}).parse(
       await this.request('GET','/api/v1/kindroid/messages',{token,body:cursor?{cursor}:{}}));
   }
@@ -491,7 +491,7 @@ export class ChertControl {
     return callbackSchema.parse(await this.request('GET',`/api/v1/kindroid/callbacks/${encodeURIComponent(requestId)}`,{token}));
   }
 
-  private async request(
+  protected async request(
     method: "GET" | "POST",
     path: string,
     options: {
@@ -549,7 +549,7 @@ export class ChertControl {
     return ((await this.json(response)) as { data?: unknown } | null)?.data;
   }
 
-  private async json(response: Response): Promise<unknown> {
+  protected async json(response: Response): Promise<unknown> {
     let text: string;
     try {
       text = await response.text();
@@ -567,7 +567,7 @@ export class ChertControl {
     }
   }
 
-  private async refusal(response: Response): Promise<ChertError> {
+  protected async refusal(response: Response): Promise<ChertError> {
     let code: string | undefined;
     try {
       const body = JSON.parse((await response.text()).slice(0, 65_536)) as {

@@ -7,7 +7,6 @@ import type { OutboundPolicy, VoiceMode } from '../models.js';
 import { ChertError } from '../chert/control.js';
 import { ASSETS, ASSET_CACHE } from './assets.js';
 import { page, callLink, dialable } from './pages.js';
-import { demoPage } from './demo.js';
 import { recoveryMessage } from './recovery.js';
 
 export interface WebView {
@@ -39,7 +38,10 @@ export interface WebView {
 }
 
 export type PolicyInput = Pick<OutboundPolicy, 'enabled' | 'timezone' | 'quietStart' | 'quietEnd'>;
+export interface DemoPhoneView {available:boolean;verified:boolean;canCall:boolean;line?:string;phrase?:string;expiresAt?:number;notice?:string;}
 export interface WebServices {
+  demoPhoneStatus?(sessionId:string):Promise<DemoPhoneView>;
+  startDemoPhone?(sessionId:string):Promise<DemoPhoneView>;
   status(sessionId?: string): Promise<WebView>;
   startLogin(sessionId: string): Promise<void>;
   pollLogin(sessionId: string): Promise<void>;
@@ -123,7 +125,8 @@ export function createApp(services: WebServices, config: WebConfig, appRoutes?: 
     if (!dialable(view.line)) view.callsEnabled = false;
     return c.html(page(view, c.get('nonce'), c.get('csrf'), origin));
   });
-  app.get('/demo',c=>c.html(demoPage(c.get('nonce'))));
+  app.get('/demo',c=>c.redirect('/#demo',302));
+  app.get('/demo/phone/status',async c=>c.json(await services.demoPhoneStatus?.(c.get('sessionId'))??{available:false,verified:false,canCall:false}));
   app.get('/qr.svg', async (c) => {
     const view = await services.status(c.get('sessionId'));
     if (view.step !== 'ready' || !view.callsEnabled || !dialable(view.line)) return c.notFound();
@@ -154,6 +157,7 @@ export function createApp(services: WebServices, config: WebConfig, appRoutes?: 
     return c.body(new Uint8Array(sample instanceof Uint8Array?sample:sample.bytes),200,{'content-type':sample instanceof Uint8Array?'audio/mpeg':sample.contentType});
   });
 
+  app.use('/demo/phone/*',bodyLimit({maxSize:512}));
   app.use('/setup/*', bodyLimit({ maxSize: 8192 }));
   app.use('/disconnect', bodyLimit({ maxSize: 8192 }));
   app.use('*', async (c, next) => {
@@ -162,6 +166,7 @@ export function createApp(services: WebServices, config: WebConfig, appRoutes?: 
     }
     await next();
   });
+  app.post('/demo/phone/start',async c=>{if(!services.startDemoPhone)return c.json({error:'The demo phone line is unavailable.'},503);const input:unknown=await c.req.json();if(!validKeys(input,[])||Object.keys(input).length)return c.json({error:'Invalid request.'},400);return c.json(await services.startDemoPhone(c.get('sessionId')));});
   app.post('/setup/start', async (c) => { await services.startLogin(c.get('sessionId')); return c.json({ ok: true }); });
   app.post('/setup/poll', async (c) => { await services.pollLogin(c.get('sessionId')); return c.json({ ok: true }); });
   app.post('/setup/kin', async (c) => {

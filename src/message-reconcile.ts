@@ -31,7 +31,8 @@ export async function reconcileMessage(store:Store,seal:Sealer,value:MessageReso
     requireState(binding&&job&&binding.pendingMessageId===job.id&&job.bindingId===binding.id&&job.generation===binding.pairingGeneration,'message_conflict');
     requireState(!binding.activeCallId,'call_in_progress');
     requireState(!['sent','skipped'].includes(job.state),'message_already_resolved');
-    requireState(turn&&turn.bindingId===binding.id&&turn.purpose==='message'&&turn.generation===job.generation,'message_turn_missing');
+    requireState(turn&&turn.bindingId===binding.id&&turn.purpose==='message'&&
+      (turn.generation===job.generation||(turn.generation===undefined&&turn.transport==='direct-demo'&&binding.kind==='shared-demo')),'message_turn_missing');
     requireState(!['created','dispatching','running'].includes(turn.state),'message_turn_active');
     requireState(!binding.kindroidBlockedTurnId||binding.kindroidBlockedTurnId===turn.id,'another_turn_active');
     if(turn.state==='uncertain')requireState(turn.expiresAt<=now,'turn_not_reconcilable');
