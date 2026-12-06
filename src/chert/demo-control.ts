@@ -1,5 +1,5 @@
 import {z} from 'zod';
-import {ChertControl,ChertError} from './control.js';
+import {ChertControl,ChertError,lineSchema} from './control.js';
 const uuid=z.string().uuid();
 const sessionSchema=z.object({id:uuid,status:z.enum(['pending','verified','expired','revoked']),session_token:z.string().regex(/^fkd_[A-Za-z0-9_-]{43}$/).optional(),phrase:z.string().max(100).nullable().optional(),receiving_number:z.string().max(254),expires_at:z.string().datetime({offset:true}),call_ready:z.boolean().optional(),unavailable_reason:z.string().max(100).nullable().optional(),facetime_audio_url:z.string().nullable().optional()});
 export type DemoSession=z.infer<typeof sessionSchema>;
@@ -18,6 +18,13 @@ export class DemoControl extends ChertControl {
   return ((await this.json(response)) as {data?:unknown}|null)?.data;
  }
  async identity(){return z.object({project:z.object({id:uuid,name:z.string().nullable()}),line_id:uuid,session_mode:z.literal('byor')}).parse(await this.request('GET','/api/v1/cli/whoami',{}));}
+ override async lines(_token:string,_project:string){
+  // The fixed sponsor endpoint returns raw line capabilities, without the normal
+  // customer video entitlement projection. This demo only admits audio calls.
+  const result=z.object({items:z.array(lineSchema.extend({video_eligible:z.boolean().optional()}))}).safeParse(await this.request('GET','/api/v1/lines',{}));
+  if(!result.success)throw new ChertError('invalid',200,'response_invalid');
+  return result.data.items.map(line=>({...line,video_eligible:false}));
+ }
  async startSession(key:string):Promise<DemoSession>{return sessionSchema.parse(await this.api('POST','/api/v1/kindroid/demo/sessions',{session_key:uuid.parse(key)}));}
  async session(id:string,token:string):Promise<DemoSession>{return sessionSchema.parse(await this.api('GET',`/api/v1/kindroid/demo/sessions/${uuid.parse(id)}`,undefined,token));}
  async endSession(id:string,token:string):Promise<DemoSession>{return sessionSchema.parse(await this.api('DELETE',`/api/v1/kindroid/demo/sessions/${uuid.parse(id)}`,undefined,token));}

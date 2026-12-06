@@ -14,6 +14,15 @@ function fixture(reply:unknown={}){
  return {control,network,request};
 }
 describe('confidential sponsored-demo control client',()=>{
+ it('accepts raw sponsor audio capabilities without inferring video entitlement',async()=>{
+  const line={id:randomUUID(),status:'available',supports_audio:true,supports_video:true,assignment_generation:9};
+  const f=fixture({items:[line]});
+  expect(await f.control.lines('',randomUUID())).toEqual([{...line,video_eligible:false}]);
+  f.network.mockResolvedValueOnce(data({items:[{...line,video_eligible:true}]}));
+  expect((await f.control.lines('',randomUUID()))[0]?.video_eligible).toBe(false);
+  f.network.mockResolvedValueOnce(data({items:[{...line,supports_audio:'true'}]}));
+  await expect(f.control.lines('',randomUUID())).rejects.toMatchObject({code:'response_invalid'});
+ });
  it('starts a guest session with a stable key and server-only client credential',async()=>{
   const response=session();const f=fixture({...response,project_secret:'must-not-propagate'});const key=randomUUID();
   expect(await f.control.startSession(key)).toEqual(response);const r=f.request();
