@@ -156,6 +156,14 @@ describe('separate shared-demo call admission',()=>{
    expect((await f.record(f.incoming.call_id))!.expiresAt).toBeLessThanOrEqual(now+expected);expect(f.voice.start.mock.calls[0]![0].greeting).toBe('');
   }finally{wall.mockRestore();}
  });
+ it('continues beyond two minutes and ends at the actual funded lease',async()=>{
+  vi.useFakeTimers();let f:Awaited<ReturnType<typeof guestFixture>>|undefined;
+  try{const now=Date.now();f=await guestFixture();f.config.maxSeconds=null;f.authorize.mockResolvedValue({expiresAt:now+300_000});f.authorizeActive.mockResolvedValue({expiresAt:now+300_000});f.incoming.resource_expires_at=now+300_000;f.control.callReadiness.mockResolvedValue('ready');
+   expect((await f.calls.incoming(f.binding.id,f.incoming)).action).toBe('accept');await vi.advanceTimersByTimeAsync(125_000);
+   expect((await f.record(f.incoming.call_id))!.state).toBe('active');expect(f.handle.end).not.toHaveBeenCalled();
+   await vi.advanceTimersByTimeAsync(176_000);expect((await f.record(f.incoming.call_id))!.terminal).toBe(true);expect((await f.record(f.incoming.call_id))!.reason).toBe('limit_or_revocation');expect(f.handle.end).toHaveBeenCalledOnce();
+  }finally{await f?.calls.stop();vi.useRealTimers();}
+ });
  it('keeps a demo call alive against its owned funding reservation even when display allowance is zero',async()=>{
   const f=await guestFixture();f.config.maxSeconds=null;f.authorize.mockResolvedValue({expiresAt:Date.now()+300_000});f.authorizeActive.mockResolvedValue({expiresAt:Date.now()+300_000});f.incoming.resource_expires_at=Date.now()+300_000;f.control.allowance.mockResolvedValue({shared:true,minutes_left:0});
   expect((await f.calls.incoming(f.binding.id,f.incoming)).action).toBe('accept');await until(()=>f.authorizeActive.mock.calls.length>0);await new Promise(r=>setImmediate(r));
