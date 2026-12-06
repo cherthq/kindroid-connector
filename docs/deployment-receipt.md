@@ -1,4 +1,81 @@
-# Production setup enabled — December 5, 2026
+# Shared demo and hello-code messaging release — December 5–6, 2026
+
+The owner authorized the simpler connector and explicitly selected the existing
+test Kin's shared conversation for the public demo. Setup, messaging and the demo
+are enabled; physical iPhone acceptance is still pending and calls remain off.
+
+- Runtime source: `89eb3096a63d71fe4c78b085ceae77944ab7ca4c`, committed and pushed.
+- Setup: https://connector-production-e16ff86e.up.railway.app/
+- Shared demo: https://connector-production-e16ff86e.up.railway.app/demo
+- Railway deployment: `cf41755f-be8b-4bd5-99bf-8a58196eb673`, SUCCESS and running.
+- Configuration: `SETUP_ENABLED=true`, `MESSAGING_ENABLED=true`,
+  `DEMO_ENABLED=true`, `CALLS_ENABLED=false`, `OUTBOUND_ENABLED=false`, empty
+  `PILOT_PROJECT_IDS`. The fixed demo credentials are server-side only.
+- Explicit migration advanced PostgreSQL to schema 2 after stopping the previous
+  holder. Health/readiness returned HTTP 200. A schema-1 binary is not a valid
+  rollback: disable the new feature flags on this binary or plan a reviewed
+  database recovery. Existing records are retained.
+- All 257 local checks passed: 70 proof tests and 187 Vitest tests, including nine
+  isolated real PostgreSQL tests, with no skips. Syntax, typecheck and build passed.
+  GitHub Node 22/24 CI passed on the deployed source (run `47604798077`).
+- Production HTTP checks verified the setup/demo pages, shared-conversation
+  disclosure, demo availability and video “Coming soon”. Anonymous app requests
+  reject 401; missing-CSRF setup and missing-Origin demo requests reject 403;
+  malformed same-origin demo input rejects 400 without a provider send.
+- Chrome exercised one real demo message and observed streamed partial text then
+  a complete friendly greeting from the selected Kin. The page reported that the
+  conversation is shared. This used the owner's expressly authorized shared chat.
+- Chrome verified Connect Chert through the production “Get my hello code” form,
+  with no phone-number input. No line was allocated, grant approved, hello text
+  sent or call placed. A saved-account return-target defect found during this
+  check is addressed in the Chert dependency receipt below.
+- Stock voice choices and authenticated previews are implemented. Production uses
+  OpenAI Coral/Ash/Alloy. The supplied ElevenLabs key failed the live probe with
+  missing `text_to_speech` permission, so it is not configured as production's
+  provider. ElevenLabs PCM streaming and George/Sarah/Daniel choices are covered
+  by automated tests; real ElevenLabs synthesis is not claimed.
+
+## Chert hello/message dependency
+
+The reviewed additive migration was applied as `20261206034649` with SHA-256
+`22b4739379fab5775b0fc56c11ea32fecd5074f565b8ae68ebb697e2c6fb7235`.
+The new tables have RLS and no browser table/function privileges. Existing ingress
+behavior was preserved; historical messages were not backfilled into the new
+eligibility window. Hello verification and scoped messaging are enabled, with
+outbound disabled and the calling owner allowlist empty. Normal account and line
+eligibility still apply.
+
+Initial source `39160e11ea0f0b950e9325ef137e8f9674ae48e4` was deployed as
+`dpl_B552y2RGjHhuS2hQRhnw55s7dheb` to https://app.chert.dev. Its ten production
+HTTP checks passed, including unauthenticated/scoped-message rejection. Local
+validation passed 4,048 default tests and 45 isolated PostgreSQL compatibility
+tests, plus focused checks, typecheck, lint, build, docs and hygiene. The default
+suite includes environment-dependent skips; the dedicated database run passed.
+No real grant, binding, callback or message receipt was created by these smokes.
+The final live Chert deployment is `dpl_GRLCbmjTaFd6BNqjmqdL3ZRV5Er5` at
+https://app.chert.dev, source `b48205eab9bf58fa77586fac7a380738a3773bac`.
+All ten public-host smoke checks passed after promotion. The sign-in fix preserves strictly validated
+Kindroid approval destinations during session removal and account switching;
+unsafe destinations remain rejected. Its full local suite passed 4,052 tests
+with 1,432 environment-dependent skips; 97 focused checks, an independent
+72-test review, typecheck, lint, build, docs and hygiene passed. The Chert
+repository's `control-plane/docs/KINDROID_PILOT_RELEASE.md` records the final
+dependency deployment. Chrome reloaded the final hello form and verified that
+`/auth?next=<validated Kindroid approval>` returned the already signed-in account
+to that exact approval form. Actual cross-tab session loss was covered by the
+deterministic regressions, not reproduced by signing the owner out in production.
+
+## Limits of this release
+
+Kindroid does not document OAuth/OIDC or a verified-email assertion, so verified
+Chert sign-in remains necessary; the connector does not silently link accounts
+from a claimed Kindroid email. Customer private-App pairing also remains. Tavus
+video is visibly “Coming soon”. Physical hello-code onboarding, real end-to-end
+iMessage delivery, FaceTime audio quality/latency, and ElevenLabs synthesis with
+a permitted key remain unverified. No App Library approval or released calling
+service is claimed. See [the implementation notes](simple-connector.md).
+
+# Historical setup release — December 5, 2026
 
 The owner explicitly authorized production setup after deferring the physical phone
 pilot. Setup and Kin pairing are now available independently of calling. Calls
