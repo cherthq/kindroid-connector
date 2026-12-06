@@ -34,12 +34,12 @@ describe('owner-authorized direct demo transport',()=>{
   for(let i=0;i<100;i++){if((await f.transport.messageResult(f.bindingId,id))?.state==='complete')break;await new Promise(r=>setImmediate(r));}
   expect(await f.transport.messageResult(f.bindingId,id)).toEqual({state:'complete',text:'First phrase. Last phrase.'});expect(await f.transport.isReady(f.bindingId)).toBe(true);
  });
- it('leaves ambiguous provider failures blocked across restart and never retries',async()=>{
+ it('records ambiguous provider failures across restart, never retries them, and keeps the demo open',async()=>{
   const f=await fixture(async()=>{throw new Error('private provider diagnostics');});const id=randomUUID();
   await expect(f.transport.streamMessage(f.bindingId,id,'Hello')[Symbol.asyncIterator]().next()).rejects.toThrow('transport_error');
   const next=new DirectDemoTransport(f.config);cleanup.push(()=>next.close());await next.ensureBinding();await next.recover();
-  expect(await next.messageResult(f.bindingId,id)).toMatchObject({state:'uncertain'});expect(await next.isReady(f.bindingId)).toBe(false);
-  await expect(next.streamMessage(f.bindingId,randomUUID(),'Retry')[Symbol.asyncIterator]().next()).rejects.toThrow('turn_requires_reconciliation');expect(f.fetcher).toHaveBeenCalledOnce();
+  expect(await next.messageResult(f.bindingId,id)).toMatchObject({state:'uncertain'});expect(await next.isReady(f.bindingId)).toBe(true);
+  await expect(next.streamMessage(f.bindingId,id,'Hello')[Symbol.asyncIterator]().next()).rejects.toThrow();expect(f.fetcher).toHaveBeenCalledOnce();
  });
  it('supports the same explicit expired-turn reconciliation without a call record',async()=>{
   const f=await fixture(async()=>{throw new Error('uncertain');});const id=randomUUID();await expect(f.transport.streamMessage(f.bindingId,id,'Hello')[Symbol.asyncIterator]().next()).rejects.toThrow();
@@ -55,6 +55,6 @@ describe('owner-authorized direct demo transport',()=>{
   const f=await fixture(async()=>new Response('<<HTTP_ERROR>> private provider diagnostics'));
   const app=new KindroidDemo({enabled:true,bindingId:f.bindingId,publicOrigin:'https://demo.example',store:f.store,turns:f.transport}).routes();
   const response=await app.request('https://demo.example/api/demo/chat',{method:'POST',headers:{origin:'https://demo.example','content-type':'application/json'},body:JSON.stringify({requestId:randomUUID(),message:'Hello'})});const body=await response.text();
-  expect(body).toContain('"type":"error"');expect(body).not.toContain('private provider');expect(body).not.toContain('kn_synthetic');expect(await f.transport.isReady(f.bindingId)).toBe(false);
+  expect(body).toContain('"type":"error"');expect(body).not.toContain('private provider');expect(body).not.toContain('kn_synthetic');expect(await f.transport.isReady(f.bindingId)).toBe(true);
  });
 });
