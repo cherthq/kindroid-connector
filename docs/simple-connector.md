@@ -11,12 +11,27 @@ verified phone go to that Kin's usual chat; replies return to that same phone.
 An authenticated dashboard offers stock call voices and marks Tavus video
 “Coming soon”. Physical FaceTime acceptance remains a separate gate.
 
-Kindroid's published API and Apps contract do not provide OAuth/OIDC or a signed
-verified-email assertion. We cannot silently create or link a Chert account by
-trusting a claimed Kindroid email. Existing Chert signup/sign-in handles email
-ownership; no additional trial account is created to evade eligibility limits.
+Kindroid's published API and Apps contract do not document an identity-provider
+handoff or a signed verified-email assertion. We therefore cannot inherit email
+verification or silently link an existing Chert account from a claimed Kindroid
+email. This does **not** make a separate Chert sign-in inherently necessary:
+signed iMessage phone verification can establish a scoped guest identity. The
+current customer-Kin implementation still uses verified Chert signup/sign-in
+because its grants, project ownership and trial allocation require it. An inline
+phone-backed guest flow, or inline email verification and account linking, is a
+separate implementation rather than a Kindroid SSO capability. No additional
+trial account is created to evade eligibility limits.
 See [Kindroid API documentation](https://kindroid.ai/v2/docs/api-documentation/)
-and [Apps documentation](https://kindroid.ai/v2/docs/kindroid-apps/).
+and the [official Apps coding guide](https://downloads.kinusercontent.com/workshop/GUIDE.md).
+
+The unified public demo page and phone transport are implemented but the phone
+release is not yet deployed. Phone-backed guests use an owner-sponsored project
+and a verified phone route without creating customer accounts or asking visitors
+to sign in to Chert. “Continue with Chert” remains only in the private customer
+account path. See [the guest identity and phone design](phone-guest-design.md) for
+the boundary and remaining acceptance work. The prepared sponsorship provides
+1,500 call seconds and 100 outbound messages for seven days with no renewal; it
+has not yet been applied. No live phone acceptance is claimed by this note.
 
 ## Credentials and providers
 
@@ -40,8 +55,13 @@ configure an unusable key as the production default.
 - `MESSAGING_ENABLED=true` enables polling only for paired, verified-owner grants.
 - `DEMO_ENABLED=true`, `DEMO_BINDING_ID`, `KINDROID_DEMO_API_KEY` and
   `KINDROID_DEMO_KIN_ID` configure the fixed public demo.
-- `CALLS_ENABLED=false` and `OUTBOUND_ENABLED=false` keep calls off independently.
-  Calls also require explicit `PILOT_PROJECT_IDS`; setup never activates routing.
+- `CALLS_ENABLED=false` and `OUTBOUND_ENABLED=false` keep customer calls off
+  independently. Customer calls also require explicit `PILOT_PROJECT_IDS`; setup
+  never activates routing.
+- `DEMO_PHONE_ENABLED=true` enables the separate sponsored phone-demo runtime
+  when the fixed demo configuration and backend are ready. It defaults to false;
+  this does not enable customer calls or proactive outbound calls. Chert requires
+  `CHERT_KINDROID_DEMO_ENABLED=1` and its fixed sponsored project configuration.
 - Chert's `CHERT_KINDROID_HELLO_ENABLED=1` and
   `CHERT_KINDROID_MESSAGES_ENABLED=1` require the reviewed hello/messages migration.
   Ordinary account, line, allowance and trial rules still apply.
@@ -76,7 +96,8 @@ exclusive database lease, validates the terminal turn and current binding, and
 atomically records the resolution and advances the cursor. It never sends a message. This version does not silently
 truncate or split a long answer into multiple billable messages.
 
-The public demo has one active request, durable limits of 6/minute and 60/day,
+The public demo has one active request and durable limits of 6/minute and 60/day
+shared across browser chat, iMessage and FaceTime conversation turns,
 and a conservative 3/minute shared bucket when a trusted peer identifier is not
 provided. Closing a browser detaches rendering while the upstream reply settles;
 shutdown or an ambiguous upstream failure never causes an automatic resend.

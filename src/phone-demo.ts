@@ -53,19 +53,19 @@ export class PhoneDemo {
  }
  async tick(){if(!this.running)return;await this.calls?.retryCleanup();await this.messages?.tick();}
  async stop(){this.running=false;this.holder?.stop();await this.messages?.stop();await this.calls?.stop();}
- private view(remote?:DemoSession):DemoPhoneView{
+ private async view(remote?:DemoSession):Promise<DemoPhoneView>{
   if(remote&&(!this.line||remote.receiving_number!==this.line))throw new Error('demo_line_conflict');
-  const available=this.running;const verified=remote?.status==='verified'&&Date.parse(remote.expires_at)>Date.now();
-  return {available,verified:!!verified,canCall:!!verified&&available&&this.relayState==='active'&&remote?.call_ready===true,
+  const b=await this.binding();const available=this.running&&b.status==='ready';const kinReady=!b.activeCallId&&!b.kindroidBlockedTurnId;const verified=remote?.status==='verified'&&Date.parse(remote.expires_at)>Date.now();
+  return {available,verified:!!verified,canCall:!!verified&&available&&this.relayState==='active'&&remote?.call_ready===true&&kinReady,
    ...(remote&&usableLine(remote.receiving_number)?{line:remote.receiving_number}:{}),
    ...(remote?.status==='pending'&&remote.phrase?{phrase:remote.phrase}:{}),
    ...(remote?{expiresAt:Date.parse(remote.expires_at)}:{}),
-   notice:!available?'The demo phone line is being connected. You can try a message below.':remote?.status==='expired'||remote?.status==='revoked'?'This phone session ended. Get a new hello code.':verified?(remote?.call_ready&&this.relayState==='active'?'Connected. Text Leilani or choose Call Kin for FaceTime Audio.':'Your phone is connected. FaceTime Audio is not ready yet.'):remote?'Send the hello message from your iPhone, then check the connection.':'Get a hello code to connect your iPhone. No Chert sign-in needed.'};
+   notice:!available?'The demo phone line is being connected. You can try a message below.':remote?.status==='expired'||remote?.status==='revoked'?'This phone session ended. Get a new hello code.':verified?(remote?.call_ready&&this.relayState==='active'&&kinReady?'Connected. Text Leilani or choose Call Kin. Use the same phone number as your FaceTime caller ID.':'Your phone is connected. FaceTime Audio is busy or not ready yet.'):remote?'Send the hello message from your iPhone, then check the connection.':'Get a hello code to connect your iPhone. No Chert sign-in needed.'};
  }
  async status(browserId:string):Promise<DemoPhoneView>{
   const row=await this.o.store.get<PhoneSession>('setups',`phone:${browserId}`);
   if(!row?.remoteId||!row.credential)return this.view();
-  if(row.expiresAt<=Date.now())return {...this.view(),notice:'This phone session ended. Get a new hello code.'};
+  if(row.expiresAt<=Date.now())return {...await this.view(),notice:'This phone session ended. Get a new hello code.'};
   const remote=await this.o.control.session(row.remoteId,this.o.seal.open(row.credential,fieldAad(row.id,'demoCredential')));if(remote.id!==row.remoteId)throw new Error('demo_session_conflict');return this.view(remote);
  }
  async begin(browserId:string):Promise<DemoPhoneView>{return this.serial.run(browserId,async()=>{

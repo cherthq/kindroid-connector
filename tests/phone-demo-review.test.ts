@@ -61,6 +61,11 @@ describe('independent sponsored phone demo review',()=>{
     f.remote.call_ready=true;expect((await f.phone.status(f.browserId)).canCall).toBe(true);
     f.remote.status='revoked';expect((await f.phone.status(f.browserId)).canCall).toBe(false);
   });
+  it.each(['activeCallId','kindroidBlockedTurnId'])('hides call readiness while the shared Kin is held by %s',async field=>{
+    const f=await fixture();await f.phone.start();await f.phone.begin(f.browserId);f.remote.status='verified';f.remote.call_ready=true;
+    await f.store.mutate<Binding>('bindings',f.bindingId,b=>({...b,[field]:randomUUID()}));
+    expect((await f.phone.status(f.browserId)).canCall).toBe(false);
+  });
   it('refuses a foreign line in session creation instead of exposing an arbitrary dial target',async()=>{
     const f=await fixture();await f.phone.start();f.remote.receiving_number='+15555550999';
     await expect(f.phone.begin(f.browserId)).rejects.toThrow();
