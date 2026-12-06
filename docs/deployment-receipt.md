@@ -5,15 +5,15 @@ iMessage and FaceTime Audio, without a Chert sign-in for visitors. The root page
 now combines phone onboarding, inline browser chat and expandable personal-Kin
 setup. `/demo` redirects to `/#demo`.
 
-- Runtime source: `20156c59c259f70725dabf2127f97acfecc19f3a`, pushed; local checks
-  and Node 22/24 CI pass (run `47615947237`).
+- Runtime source: `b42db2581e60f9865191d75698f30c40c9251f89`, pushed; local checks
+  and Node 22/24 CI pass (run `47617351550`).
 - Production: https://connector-production-e16ff86e.up.railway.app/
-- Railway deployment: `45baeda9-6524-458f-9283-0145a0cbeeb7`, SUCCESS;
-  `VOICE_STT_STREAMING=true`, relay generation 10.
+- Railway deployment: `03d3dec7-5554-4b56-9bea-68f948d8a714`, SUCCESS;
+  realtime transcription enabled, endpoint/settle 1200/100 ms, relay generation 11.
 - Flags: setup, messaging, shared demo and `DEMO_PHONE_ENABLED=true`. General
   customer `CALLS_ENABLED=false`, `OUTBOUND_ENABLED=false`, empty pilot allowlist.
 - The previous holder was stopped before replacement; PostgreSQL remains schema 2.
-- All 375 local checks passed without skips: 70 proof tests and 305 Vitest tests,
+- All 396 local checks passed without skips: 70 proof tests and 326 Vitest tests,
   including nine isolated real PostgreSQL checks. Syntax, typecheck and build passed.
 - Guest phone verification, scoped message/call authorization, independent holder
   ownership, uncertain-turn handling, replay/cancellation, durable shared provider
@@ -288,6 +288,105 @@ configuration was read back as `VOICE_STT_STREAMING=true`. No post-change physic
 latency improvement is asserted; the owner can now retry without daily-count or
 special-permit gates while their current phone proof and funding remain valid.
 
+## Kindroid-only speech, shorter pauses and funded call duration
+
+The owner explicitly requested removal of the two-minute call cutoff, reduced
+turn delay without cutting off speech, and speech coming entirely from Kindroid.
+Runtime source `1d381a683bce53bfe6459238b809c45cc1f261f1` is committed and pushed.
+Test follow-up `b42db2581e60f9865191d75698f30c40c9251f89` adds a clock-advanced
+regression that stays active past 125 seconds and ends at the actual funded lease.
+Node 22/24 CI passed on both (`47617076823` and `47617351550`).
+Every production call now passes an empty greeting; it allocates no greeting TTS
+and speaks no scripted introduction. Prepared filler generation and spoken
+notices are removed, and provider errors end the output stream silently. Only
+actual Kindroid reply content is spoken. Explicit diagnostic speech is restricted
+to the isolated test harness; it is not used by the production call path.
+
+The demo no longer has a connector `maxSeconds` limit or hardcoded 120-second
+clamp. It follows the backend's finite authorization expiry, relay resource
+expiry and actual signed media tokens. Demo calls no longer use the display
+balance, which excludes minutes already reserved for the active call: doing so
+could reject fully funded calls or cut a reserved five-minute call to two minutes.
+Periodic backend authorization instead checks the owned funding reservation.
+Normal customer allowance and configured-duration checks remain unchanged.
+
+The turn-ending setting selected for production is 1,200 ms endpointing plus a
+100 ms settle period, reduced from 1,200 + 350 ms. A new pending-only cancellation
+guard aborts an unsent turn immediately when speech resumes, rather than waiting
+for the SDK's playback interruption threshold. It does not cancel an already
+sent request or mark unfinished text as sent. The next finalized turn recombines
+unsent segments once; dispatched work retains the existing reconciliation path.
+
+Live isolated tests use the actual production voice session, realtime STT and
+TTS with a synthetic reply adapter. No physical phone call or Kindroid mutation
+is made by these tests. The selected setting passed all five cases: 610 ms and
+900 ms pauses, plus three 1,200 ms pause runs. Each produced one request containing
+both clauses and one spoken response, with no audible introduction. Idle output
+PCM had a peak of 2 on the signed 16-bit scale, i.e. near-silence. Estimated
+post-speech synthetic reply times ranged from 1,781 to 2,212 ms; these are not
+physical Kindroid-call latency measurements or a guaranteed speedup.
+
+More aggressive settings were rejected based on observed split turns:
+900/100 ms split a 610 ms pause twice; 1,100/100 split a 900 ms pause;
+1,200/0 and 1,200/50 split a 1,200 ms pause. The baseline 1,200/350 preserved the
+1,200 ms pause. Fixed silence detection cannot distinguish all longer hesitations
+from completed turns, so the evidence is limited to the tested speech samples.
+The 100 ms settle setting is the fastest tested combination that preserved every
+selected pause case, not a universal guarantee against interruption.
+
+All 396 checks passed (70 proof plus 326 runtime), including nine actual
+PostgreSQL checks, typecheck and build. New regressions cover silent startup,
+no generated filler/errors, pending-only cancellation, exactly-once recombination,
+leases beyond 120 seconds, and valid funding with zero unreserved display balance.
+Independent review found no remaining blocker. Defaults retain 1,200/350 for
+rollback; production rollout explicitly selects `VOICE_ENDPOINT_DELAY_MS=1200`
+and `VOICE_TURN_SETTLE_MS=100`, with realtime transcription enabled.
+
+## Funded reservation policy deployment
+
+Backend source `482aedde1a3e80a8c3c205cdef6e840e9e44c857` removes both the
+120-second demo authorization clamp and the separate fixed 300-second sponsored
+reservation cutoff. The following reviewed migrations were applied atomically:
+
+- `20261206060939_kindroid_use_funded_call_deadline`, SHA-256
+  `1910b81a7895baf0ab4d6150cc9731b0ff8058789f4201836807f646913de570`.
+- `20261206061538_kindroid_sponsored_reservation_deadline`, SHA-256
+  `7808acd67260a39571477293f38176d16d224ecdc12a4e50eadb48ffa6be6771`.
+
+Only inbound audio for the fixed enabled sponsored Kin demo with a current
+matching verified phone and connector receives the longer reservation. The
+reservation uses existing usable funded seconds, guest/allocation/credit expiry
+and the normal two-hour media ceiling. Ordinary projects retain their existing
+300-second helper. Existing ledger-backed reserve/debit, daily funding and line
+ownership checks remain, and no admitted call is silently extended. The receiving
+Mac parses and supervises the actual `shared_usage_expires_at` deadline; no separate
+120/300-second inbound timer was found.
+
+The actual PostgreSQL suite passed 40 checks, including two independently rerun
+six-case groups. Evidence includes an actual 600-second reservation propagated
+through authorization/resource fields, replay without duplicate debit, exact
+60-second remaining funding, staggered credit expiries yielding a 200-second
+reservation, unauthorized/expired funding refusal, unchanged ordinary projects,
+and one winner for concurrent incoming calls. The default backend suite passed
+4,064 tests with 1,472 environment-dependent skips; typecheck, lint, docs and
+hygiene passed. Production checks found zero active calls at application and
+1,367 existing funded seconds. The financial ledger and reserve helper were
+unchanged; reversing only the new admission expression reproduced the exact
+prior function body. No funds, subscriptions, native settings or Vercel
+application deployment were added.
+
+The prior guest expired at 06:22:23 UTC and correctly returned no authorization.
+The next physical test requires a fresh hello. This is an expiry of phone proof,
+not a replacement two- or five-minute call cap.
+
+Runtime rollout `03d3dec7-5554-4b56-9bea-68f948d8a714` started at 06:23:32 UTC
+after a fresh idle-line check, and is SUCCESS. Relay generation 11 is active;
+health/readiness, isolated hello-code start/poll/end, capability isolation and
+negative Origin/identity checks pass. Production HTML no longer advertises a
+two-minute limit. Configuration readback confirms realtime transcription with
+1200 ms endpointing and 100 ms settle. No new physical phone call was made by
+these post-deployment checks; the measured pause matrix is isolated live audio.
+
 ## Backend and finite allocation
 
 The Chert backend is source `56b8ab4eee7d32e5fb8a3b54dbe449981daa3421`, combining
@@ -306,8 +405,9 @@ release's four executable files byte-for-byte.
   outgoing messages with a seven-day expiry. It is fixed and nonrenewing: no
   subscription, repeat trial or other customer's credits were used.
 - Per verified phone: 20 demo replies per day; the daily call-count cap has been
-  removed. Maximum call duration remains 120 seconds. Guest authorization is
-  rechecked during calls.
+  removed. Calls follow their actual funded reservation and current phone proof,
+  with no fixed two- or five-minute demo cutoff. Guest authorization is rechecked
+  during calls.
 - Database `facetime_kindroid_demos.enabled=false` revokes guest work;
   `calls_enabled=false` pauses demo calling. Environment creation flags alone do
   not revoke existing sessions.

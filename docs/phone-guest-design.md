@@ -56,6 +56,15 @@ company project with 1,500 call seconds and 100 outbound messages, expiring afte
 seven days with no renewal. It uses existing allowance accounting and creates
 neither a trial nor a paid subscription.
 
+Demo calls have no fixed daily-count, two-minute or five-minute connector cutoff.
+Their actual reservation is bounded by existing sponsored funding, current phone
+proof, allocation expiry and the normal media lease ceiling. The connector checks
+that owned reservation rather than the display balance, which excludes reserved
+minutes. Other projects retain their existing duration policy. Production speech
+contains only Kindroid replies: no scripted greeting, filler, notices or errors.
+Realtime transcription retains local VAD; the selected turn-ending budget is
+1,200 ms plus 100 ms, with pending-only cancellation when speech resumes.
+
 The backend authoritative kill switch is the sponsored configuration row
 `facetime_kindroid_demos.enabled=false`; it invalidates guest authorization for
 messages and calls. `calls_enabled=false` stops call admission alone. The
@@ -101,7 +110,7 @@ or database checks.
 
 ## Automated implementation evidence
 
-The December 5 runtime check passed 363 tests (70 proof and 293 runtime), with no
+The December 6 runtime check passed 396 tests (70 proof and 326 runtime), with no
 skips, including nine real PostgreSQL checks; type checking, build and syntax
 checks passed. Independent focused cases cover delayed cancellation, admission
 during shutdown, message/call replay conflicts, foreign enrollment scope, guest
