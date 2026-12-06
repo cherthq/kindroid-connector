@@ -114,6 +114,34 @@ describe('separate shared-demo call admission',()=>{
   expect((await f.calls.incoming(f.binding.id,f.incoming)).action).toBe('accept');
   expect((await f.record(f.incoming.call_id))!.expiresAt).toBeLessThanOrEqual(before+120_100);
  });
+ it.each([
+  {skew:0,guestMs:3000,targetMs:90_000},
+  {skew:4000,guestMs:10_000,targetMs:90_000},
+  {skew:-4000,guestMs:10_000,targetMs:90_000},
+  {skew:4000,guestMs:60_000,targetMs:12_000},
+ ])('keeps the wire acceptance and room lease inside both backend deadlines with clock skew $skew and target $targetMs',async({skew,guestMs,targetMs})=>{
+  const localNow=Date.now();const wall=vi.spyOn(Date,'now').mockReturnValue(localNow);
+  try{
+   const f=await guestFixture();const serverNow=localNow+skew,guestExpiry=serverNow+guestMs;
+   f.authorize.mockResolvedValue({expiresAt:guestExpiry});f.authorizeActive.mockResolvedValue({expiresAt:guestExpiry});
+   Object.assign(f.incoming,{created_at:serverNow,sent_at:serverNow,deadline_at:serverNow+10_000,prepare_deadline_at:serverNow+9000,remaining_ms:10_000,resource_expires_at:serverNow+targetMs});
+   const decision=await f.calls.incoming(f.binding.id,f.incoming);
+   expect(decision.action).toBe('accept');
+   // Inspect the serialized relay decision, not only CallRecord.expiresAt. The
+   // backend rejects an excessive lease even when the connector's local row is clipped.
+   const wire=JSON.parse(JSON.stringify(decision)) as {session_expires_at:number};
+   expect(Number.isSafeInteger(wire.session_expires_at)).toBe(true);
+   expect(wire.session_expires_at).toBeGreaterThan(serverNow);
+   expect(wire.session_expires_at).toBeLessThanOrEqual(guestExpiry);
+   expect(wire.session_expires_at).toBeLessThanOrEqual(f.incoming.resource_expires_at);
+   const roomExpiry=f.rooms.create.mock.calls[0]![0].expiresAt;
+   expect(roomExpiry).toBeLessThanOrEqual(guestExpiry);expect(roomExpiry).toBeLessThanOrEqual(f.incoming.resource_expires_at);
+   expect(wire.session_expires_at).toBe(Math.floor(roomExpiry));
+   const replay=await f.calls.incoming(f.binding.id,{...f.incoming,message_id:randomUUID()});
+   expect(replay.action).toBe('accept');if(replay.action!=='accept')throw new Error('replay_declined');expect(replay.session_expires_at).toBe(wire.session_expires_at);expect(f.rooms.create).toHaveBeenCalledOnce();
+   await f.calls.end(f.incoming.call_id,'test_complete');
+  }finally{wall.mockRestore();}
+ });
  it.each(['denied','expired','invalid-expiry','wrong-binding','wrong-kind','video','different-scope'])('rejects %s before media starts',async reason=>{
   const f=await guestFixture();
   if(reason==='denied')f.authorize.mockRejectedValue(new Error('unverified_guest'));
@@ -177,6 +205,17 @@ describe('separate shared-demo call admission',()=>{
 });
 
 describe('inbound Kindroid call bridge', () => {
+
+  it.each([-4000,0,4000])('preserves the normal customer relay target deadline with clock skew %i',async skew=>{
+    const localNow=Date.now();const wall=vi.spyOn(Date,'now').mockReturnValue(localNow);
+    try{
+      const f=await fixture();const offer=f.offer(),serverNow=localNow+skew;
+      Object.assign(offer,{created_at:serverNow,sent_at:serverNow,deadline_at:serverNow+10_000,prepare_deadline_at:serverNow+9000,remaining_ms:10_000,resource_expires_at:serverNow+180_000});
+      const decision=await f.calls.incoming(f.binding.id,offer);expect(decision.action).toBe('accept');if(decision.action!=='accept')throw new Error('customer_declined');
+      expect(decision.session_expires_at).toBe(offer.resource_expires_at);expect(f.rooms.create.mock.calls[0]![0].expiresAt).toBe(offer.resource_expires_at);
+      await f.calls.end(offer.call_id,'test_complete');
+    }finally{wall.mockRestore();}
+  });
 
   it('does not replay an accepted offer after the project leaves the call pilot', async () => {
     const f=await fixture();const offer=f.offer();

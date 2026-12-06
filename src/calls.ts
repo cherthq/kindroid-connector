@@ -54,7 +54,7 @@ export class Calls{
   }
   let budget:Budget;try{budget=new Budget(systemClock,f);budget.assert(true);}catch{return declineFor(f,'invalid_deadline');}
   let eligible:Awaited<ReturnType<Calls['eligible']>>;try{eligible=await within(this.eligible(bindingId,f),budget.remaining(true));budget.assert(true);}catch{return declineFor(f,'forbidden');}
-  const {b,seconds,guestExpiry}=eligible;const expiry=Math.min(f.resource_expires_at,budget.serverNow()+seconds*1000);
+  const {b,seconds,guestExpiry}=eligible;const expiry=Math.min(f.resource_expires_at,budget.serverNow()+seconds*1000,guestExpiry??Infinity);
   const row:CallRecord={id:f.call_id,bindingId,requestId:f.request_id,scope:scopeOf(f),createdAt:Date.now(),expiresAt:Math.min(Date.now()+(expiry-budget.serverNow()),guestExpiry??Infinity),state:'claimed',terminal:false,preparing:true,callerDigest:this.seal.digest(JSON.stringify(f.from),'call-caller'),roomName:identities(f.call_id).roomName,direction:'inbound'};
   if(!await this.store.claimCall(row))return declineFor(f,'agent_capacity_exhausted');
   const work=this.prepare(row,b,f,budget,expiry);this.preparing.set(row.id,work);
