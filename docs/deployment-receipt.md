@@ -197,14 +197,26 @@ All 23 focused actual PostgreSQL checks passed, including seven permit checks;
 independent review separately ran six before the final reconnect case was added.
 The default backend suite passed 4,064 with 1,455 environment-dependent skips;
 typecheck, lint, docs and hygiene passed. Production RLS/ACL and migration ledger
-were verified. No permit has been issued: the fresh signed hello is still pending.
-The three prior admissions and one failed-call credit are unchanged. No Vercel
+were verified. A fresh exact-phone guest verified at 05:52:29 UTC and expires at 06:22:23 UTC.
+One supervised permit was issued at 05:54:11 UTC after checking the line idle.
+Backend guest readiness changed from false to true after issuance alone, proving
+the daily quota was the disabled-button blocker. The permit expires at 06:54:11
+UTC and does not extend guest proof. The three prior admissions and one failed-call
+credit were unchanged, and the permit was unconsumed at the readiness check.
+Control-plane CI `47614641627` (including actual PostgreSQL) and hygiene
+`47614641623` both passed on `d558220`. No Vercel
 application rebuild or native worker change was needed.
 
 A read-only native observation script is prepared for the next call, sampling
 active audio process identities and capture/publish frame counts and peaks.
-It does not record caller audio or conversation content. Full duplex acceptance
-remains pending the supervised physical iPhone test.
+It does not record caller audio or conversation content. The bounded 150-second
+observation began at 05:54:12 UTC, and the owner was told the line is ready for one
+iPhone call. Full duplex acceptance remains pending that physical test.
+
+Direct calls at 05:39:51 and 05:53:03 UTC ended as `webhook_timeout_declined`
+without demo-admission records. Quota refusal is consistent with the exhausted
+cap and absent permit then, but their exact authorization refusal reason was not
+persisted; it is an inference, unlike the observed readiness change above.
 
 ## Backend and finite allocation
 
