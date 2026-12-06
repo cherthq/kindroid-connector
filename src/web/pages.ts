@@ -43,13 +43,13 @@ function pairing(view: WebView): string {
   const token = view.appToken;
   const expiry = view.expiresAt && Number.isFinite(view.expiresAt)
     ? new Date(view.expiresAt).toISOString().replace('T', ' ').replace(/\.\d+Z$/, ' UTC') : undefined;
-  return `<h1>Pair your calling app</h1><p class="lead">Install the private calling app for <strong>${esc(view.kin?.name ?? 'your Kin')}</strong> in Kindroid, then pair it with this connection.</p>
-<ol class="setup-list"><li>Download the app files below. Use Kindroid's app-building setup to install them. This is a private installation; an App Library listing is not available.</li><li>Attach only <strong>${esc(view.kin?.name ?? 'your selected Kin')}</strong> to the app. On iPhone, open the setup in Safari.</li><li>In Kindroid's own service-token fields, add your Kindroid API key for <code>api.kindroid.ai</code> and the Chert pairing credential below. Your Kindroid key has account-wide access; Chert never receives it.</li><li>Open the installed app's panel and choose <strong>Pair with Chert</strong>. Then check this connection.</li></ol>
+  return `<h1>${view.paired ? 'Setup complete' : 'Pair your calling app'}</h1><p class="lead">${view.paired ? `<strong>${esc(view.kin?.name ?? 'Your Kin')}</strong> is paired with Chert.` : `Install the private calling app for <strong>${esc(view.kin?.name ?? 'your Kin')}</strong> in Kindroid, then pair it with this connection.`}</p>
+${view.paired ? '' : `<ol class="setup-list"><li>Download the app files below. Use Kindroid's app-building setup to install them. This is a private installation; an App Library listing is not available.</li><li>Attach only <strong>${esc(view.kin?.name ?? 'your selected Kin')}</strong> to the app. On iPhone, open the setup in Safari.</li><li>In Kindroid's own service-token fields, add your Kindroid API key for <code>api.kindroid.ai</code> and the Chert pairing credential below. Your Kindroid key has account-wide access; Chert never receives it.</li><li>Open the installed app's panel and choose <strong>Pair with Chert</strong>. Then check this connection.</li></ol>`}
 <div class="actions"><a class="btn primary" href="/setup/bundle" download>Download app files</a>${external('https://kindroid.ai/', 'Open Kindroid')}</div>
 ${token ? `<div class="field"><label for="pair-token">Chert pairing credential</label><input class="pair-token" id="pair-token" type="password" value="${esc(token)}" readonly autocomplete="off" spellcheck="false" aria-describedby="pair-token-hint"><button class="btn copy" type="button" id="copy-token">Copy pairing credential</button><p class="hint" id="pair-token-hint">Copy this into the Chert service-token field in Kindroid. Keep it private.${expiry ? ` Complete pairing before ${esc(expiry)}.` : ''}</p></div>` : view.paired ? '<p class="hint">Your app is paired. Its credential is no longer shown.</p>' : '<p class="hint">Your pairing credential is no longer displayed. If you did not save it, choose your Kin again to create a new pairing.</p>'}
-${form('/setup/activate', submit(view.paired ? 'Enable FaceTime Audio' : 'Check connection'))}
-<p class="hint status-line" role="status">${view.paired ? 'Your app registered successfully. Enable calls when you are ready.' : 'Waiting for your app to register. This page checks the connection automatically.'}</p>
-<details><summary>Change the selected Kin</summary>${kinForm(view)}</details>${limits(view)}`;
+${view.paired && view.activationAvailable ? form('/setup/activate', submit('Enable FaceTime Audio')) : ''}
+<p class="hint status-line" role="status">${view.paired ? (view.activationAvailable ? 'Your app registered successfully. Enable calls when you are ready.' : 'Your app is paired and setup is complete. Calls are paused for this connection.') : 'Waiting for your app to register. This page checks the connection automatically.'}</p>
+${view.paired ? '' : `<details><summary>Change the selected Kin</summary>${kinForm(view)}</details>`}${limits(view)}${disconnect()}`;
 }
 
 function kinForm(view: WebView): string {
@@ -57,17 +57,21 @@ function kinForm(view: WebView): string {
 <div class="field"><label for="kin-name">Kin name</label><input id="kin-name" name="kinName" type="text" value="${esc(view.kin?.name ?? '')}" autocomplete="off" required maxlength="80"></div>${voicePicker(view)}${submit('Prepare calling app')}`);
 }
 
+function disconnect(): string {
+  return `<details><summary>Disconnect</summary><p class="hint">Stops calls and pending callbacks, revokes the Chert connection and app pairing, and ends active media. Your Kindroid conversation stays in Kindroid.</p>${form('/disconnect', '<div class="actions"><button class="btn danger" type="submit">Disconnect now</button></div>')}</details>`;
+}
+
 function outbound(view: WebView): string {
   const policy = view.outbound;
   const enabled = policy?.enabled === true;
   const destination = view.ownerLast4 ? `your verified phone ending in ${esc(view.ownerLast4)}` : 'your verified phone';
   return `<section class="box" aria-labelledby="outbound-title"><h2 id="outbound-title">Calls from ${esc(view.kin?.name ?? 'your Kin')}</h2>
-<p class="hint">${enabled ? 'Enabled' : 'Off'}. Your Kin can call only ${destination}. Missed or declined calls are not automatically redialed.</p>
-${form('/setup/policy', `<label class="check"><input type="checkbox" name="enabled" value="true" ${enabled ? 'checked' : ''}><span>Let ${esc(view.kin?.name ?? 'my Kin')} call me</span></label>
+<p class="hint">${view.outboundAvailable ? (enabled ? 'Enabled' : 'Off') : 'Paused'}. Your Kin can call only ${destination}. Missed or declined calls are not automatically redialed.</p>
+${view.outboundAvailable ? form('/setup/policy', `<label class="check"><input type="checkbox" name="enabled" value="true" ${enabled ? 'checked' : ''}><span>Let ${esc(view.kin?.name ?? 'my Kin')} call me</span></label>
 <div class="field"><label for="timezone">Your time zone</label><input id="timezone" name="timezone" type="text" value="${esc(policy?.timezone ?? 'America/New_York')}" required maxlength="80" list="timezones" autocomplete="off"><datalist id="timezones"><option value="America/New_York"><option value="America/Chicago"><option value="America/Denver"><option value="America/Los_Angeles"><option value="Europe/London"><option value="Europe/Paris"><option value="Asia/Tokyo"><option value="Australia/Sydney"></datalist></div>
 <div class="fields"><div class="field"><label for="quiet-start">Quiet hours start</label><input id="quiet-start" name="quietStart" type="time" value="${esc(policy?.quietStart ?? '22:00')}" required></div><div class="field"><label for="quiet-end">Quiet hours end</label><input id="quiet-end" name="quietEnd" type="time" value="${esc(policy?.quietEnd ?? '08:00')}" required></div></div>
-<p class="hint">No calls during quiet hours. ${policy ? `At most ${Math.max(0, policy.dailyCap)} calls per day, at least ${Math.ceil(policy.cooldownSeconds / 60)} minutes apart.` : 'At most 3 calls per day, at least 60 minutes apart.'} Line minutes and availability also apply.</p>${submit(enabled ? 'Save call settings' : 'Save and enable if selected', false)}`)}
-${enabled ? form('/setup/callback', `<p class="hint">You can ask your Kin to call you from its Kindroid chat.</p>${submit('Have my Kin call me now', false)}`) : ''}
+<p class="hint">No calls during quiet hours. ${policy ? `At most ${Math.max(0, policy.dailyCap)} calls per day, at least ${Math.ceil(policy.cooldownSeconds / 60)} minutes apart.` : 'At most 3 calls per day, at least 60 minutes apart.'} Line minutes and availability also apply.</p>${submit(enabled ? 'Save call settings' : 'Save and enable if selected', false)}`) : '<p class="hint">Calls from your Kin are unavailable for this connection. Existing permission can still be turned off below.</p>'}
+${enabled && view.outboundAvailable ? form('/setup/callback', `<p class="hint">You can ask your Kin to call you from its Kindroid chat.</p>${submit('Have my Kin call me now', false)}`) : ''}
 ${view.callbackStatus ? `<p class="hint" role="status">${esc(view.callbackStatus)}</p>` : ''}
 ${enabled ? form('/setup/policy', '<input type="hidden" name="enabled" value="false"><input type="hidden" name="timezone" value="' + esc(policy!.timezone) + '"><input type="hidden" name="quietStart" value="' + esc(policy!.quietStart) + '"><input type="hidden" name="quietEnd" value="' + esc(policy!.quietEnd) + '">' + submit('Turn off calls from my Kin', false)) : ''}</section>`;
 }
@@ -75,15 +79,15 @@ ${enabled ? form('/setup/policy', '<input type="hidden" name="enabled" value="fa
 function ready(view: WebView): string {
   const name = view.kin?.name ?? 'your Kin';
   const canCall = view.callsEnabled === true && dialable(view.line);
-  return `<h1 class="kin-name">${esc(name)}</h1><p class="chip">${canCall ? 'Ready for FaceTime Audio' : 'Connected · calls unavailable'}</p>
+  return `<h1 class="kin-name">${esc(name)}</h1><p class="chip">${canCall ? 'Ready for FaceTime Audio' : 'Setup complete · calls paused'}</p>
 <p class="lead">Your usual Kin, conversation and memory. Call from your verified iPhone.</p>
 ${view.line ? `<p class="hint">Your Kin's Chert line</p><p class="line">${esc(view.line)}</p>` : ''}
-${canCall ? `<div class="actions"><a class="btn primary" href="${esc(callLink(view.line!))}">Call ${esc(name)}</a><a class="btn" href="/contact.vcf" download>Save contact</a></div><div class="qr"><img src="/qr.svg" width="180" height="180" alt="QR code to call this Kin with FaceTime Audio"><p class="hint">Scan with your verified iPhone.</p></div>` : '<p class="hint">Check your line availability in Chert, then refresh this page.</p>'}
+${canCall ? `<div class="actions"><a class="btn primary" href="${esc(callLink(view.line!))}">Call ${esc(name)}</a><a class="btn" href="/contact.vcf" download>Save contact</a></div><div class="qr"><img src="/qr.svg" width="180" height="180" alt="QR code to call this Kin with FaceTime Audio"><p class="hint">Scan with your verified iPhone.</p></div>` : '<p class="hint">Calls are paused or unavailable for this connection. Your app remains paired.</p>'}
 <dl class="facts"><div><dt>Your phone</dt><dd>${view.ownerLast4 ? `Ending in ${esc(view.ownerLast4)}` : 'Verified with Chert'}</dd></div><div><dt>Call voice</dt><dd>${view.voice === 'native' ? 'Native Kin voice' : 'Connector voice'}</dd></div></dl>
 ${view.voice === 'native' && !view.nativePreviewAvailable ? '<p class="hint">To preview your native voice, open the Chert calling panel in your Kindroid app and select Preview native voice. The sample uses Kindroid audio credits and does not add a message to your chat. Native call speech also uses your Kindroid audio credits.</p>' : '<div class="voice-preview"><label for="voice-sample">Preview the voice used on your calls</label><audio id="voice-sample" controls preload="none" src="/voice-preview"></audio></div>'}
 ${limits(view)}${outbound(view)}
 <details><summary>Change call voice</summary>${form('/setup/voice', voicePicker(view) + submit('Save voice', false))}</details>
-<details><summary>Disconnect</summary><p class="hint">Stops calls and pending callbacks, revokes the Chert connection and app pairing, and ends active media. Your Kindroid conversation stays in Kindroid.</p>${form('/disconnect', '<div class="actions"><button class="btn danger" type="submit">Disconnect now</button></div>')}</details>`;
+${disconnect()}`;
 }
 
 export function page(view: WebView, nonce: string, csrf: string, origin: string): string {

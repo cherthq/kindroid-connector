@@ -8,6 +8,7 @@ const schema=z.object({
  SEAL_KEY:z.string().refine(v=>Buffer.from(v,'base64').length===32),
  LIVEKIT_URL:z.string().url().refine(v=>/^wss:\/\/[^/?#@]+\/?$/.test(v)),
  LIVEKIT_API_KEY:z.string().min(1),LIVEKIT_API_SECRET:z.string().min(1),OPENAI_API_KEY:z.string().min(1),
+ SETUP_ENABLED:z.enum(['true','false']).default('false'),
  CALLS_ENABLED:z.enum(['true','false']).default('false'),OUTBOUND_ENABLED:z.enum(['true','false']).default('false'),
  MAX_CALL_SECONDS:z.coerce.number().int().min(30).max(1800).default(300),
  PILOT_PROJECT_IDS:z.string().default(''),

@@ -27,10 +27,33 @@ not keys, phone numbers, grant tokens, private webhook URLs, or database credent
   processes. Drain/stop the previous holder before replacement; a rolling overlap
   can intentionally fail the new holder's health check. Do not force or steal leases.
 - `/health` tests the HTTP process; `/ready` returns 200 only after database recovery,
-  native VAD prewarm, and relay synchronization. Verify both plus setup and image URLs.
+  relay synchronization, and native VAD prewarm when a call pilot is enabled. Verify both plus setup and image URLs.
 - Calls default off. Before a supervised pilot, allowlist the owner in Chert and the
   project here, verify paired binding/verified phone/line, then enable inbound calls.
   Enable callback support separately and leave owner opt-in off until requested.
+
+## Setup and call access
+
+`SETUP_ENABLED=false` is the default. With no project allowlist, new setup is
+paused. With `PILOT_PROJECT_IDS` configured, only those Chert-authorized projects
+can finish sign-in. Set `SETUP_ENABLED=true` to allow normal Chert-authorized,
+eligible accounts/projects to sign in, select a Kin, install the app, and pair it
+without joining the call pilot. Chert still verifies line eligibility and ownership.
+
+Calls always require both `CALLS_ENABLED=true` and the binding's project in
+`PILOT_PROJECT_IDS`; an empty allowlist denies every call. This applies to remote
+line activation, relay membership, inbound offers/replays, and outbound requests.
+`OUTBOUND_ENABLED=true` and owner consent are additional callback requirements.
+Public setup never implies call access, even if calls are enabled for another project.
+Reconnecting an already enrolled binding still adopts its existing scoped Chert
+grant; Chert may require pilot eligibility for that existing binding. Disconnect
+and revoke the old connection before starting a new setup-only pairing.
+
+For setup-only deployment use `SETUP_ENABLED=true`, `CALLS_ENABLED=false`, and
+`OUTBOUND_ENABLED=false`. Pairing finishes with “Setup complete; calls paused.”
+It performs no line enrollment, activation, or allowance reservation. Users can
+disconnect their paired app while calls remain paused. Voice model prewarm is
+skipped until a nonempty call pilot is enabled. All three flags require restart.
 
 ## Failure and cleanup
 

@@ -12,6 +12,7 @@ const messages: Record<string, string> = {
   disconnect_before_repair: 'Disconnect this connection before choosing a different Kin or app.',
   allowance_exhausted: 'This line has no call minutes remaining. Check your allowance in Chert.',
   allowance_unknown: 'Your line allowance could not be verified. Check Chert before starting calls.',
+  calls_paused: 'Your setup can be completed, but calls are paused for this connection.',
   connection_disabled: 'This connection is not ready for calls. Reconnect Chert to continue.',
   invalid_kin: 'Enter the selected Kin ID and its name.',
   invalid_voice: 'Choose an available call voice.',

@@ -19,6 +19,8 @@ export interface WebView {
   ownerLast4?: string;
   minutesLeft?: number | null;
   callsEnabled?: boolean;
+  activationAvailable?: boolean;
+  outboundAvailable?: boolean;
   kin?: { id: string; name: string };
   voice?: VoiceMode;
   nativeEnabled?: boolean;

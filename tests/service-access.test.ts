@@ -1,0 +1,43 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { randomUUID } from 'node:crypto';
+import { readConfig } from '../src/config.js';
+import { createService } from '../src/service.js';
+import { MemoryStore } from '../src/store.js';
+import { Sealer, fieldAad } from '../src/seal.js';
+import { silentLogger } from '../src/log.js';
+import type { Binding } from '../src/models.js';
+
+const mocks=vi.hoisted(()=>({prewarm:vi.fn(async()=>{}),close:vi.fn(async()=>{}),startRelay:vi.fn(),stopRelay:vi.fn()}));
+vi.mock('../src/voice/session.js',()=>({LiveKitVoice:class {prewarm=mocks.prewarm;close=mocks.close;}}));
+vi.mock('../src/chert/relay.js',()=>({RelayConnection:class {on(){return this;}start=mocks.startRelay;stop=mocks.stopRelay;}}));
+const env={PUBLIC_ORIGIN:'https://kindroid.example',CHERT_KINDROID_CLIENT_SECRET:'synthetic-client-credential-'.repeat(2),DATABASE_URL:'postgres://unused',SEAL_KEY:Buffer.alloc(32,5).toString('base64'),LIVEKIT_URL:'wss://media.example',LIVEKIT_API_KEY:'synthetic',LIVEKIT_API_SECRET:'synthetic',OPENAI_API_KEY:'synthetic'};
+const services:Array<ReturnType<typeof createService>>=[];
+beforeEach(()=>vi.clearAllMocks());
+afterEach(async()=>{for(const s of services.splice(0))await s.stop();vi.useRealTimers();});
+async function fixture(callsEnabled:boolean,pilot:boolean){
+ const projectId=randomUUID();const config=readConfig({...env,SETUP_ENABLED:'true',CALLS_ENABLED:String(callsEnabled),PILOT_PROJECT_IDS:pilot?projectId:''});
+ const store=new MemoryStore();const seal=new Sealer(new Map([[1,Buffer.alloc(32,5)]]));const id=randomUUID();
+ const binding:Binding={id,projectId,projectName:'Test',lineId:randomUUID(),status:'ready',grant:'synthetic',phone:'synthetic',line:'synthetic',ownerDigest:'synthetic',voice:'connector',pairingGeneration:1,updatedAt:Date.now(),connection:seal.seal('synthetic-relay-credential',fieldAad(id,'connection')),scope:{project_id:projectId,line_id:randomUUID(),binding_id:randomUUID(),binding_epoch:1,instance_id:randomUUID(),connection_generation:1,session_mode:'byor'}};
+ await store.put('bindings',binding);
+ const service=createService(config,store,silentLogger);services.push(service);
+ return {service,store,binding};
+}
+describe('public setup and supervised call runtime',()=>{
+ it('defaults all runtime flags off and rejects ambiguous setup flag values',()=>{
+  expect(readConfig(env)).toMatchObject({SETUP_ENABLED:'false',CALLS_ENABLED:'false',OUTBOUND_ENABLED:'false',PILOT_PROJECT_IDS:''});
+  expect(()=>readConfig({...env,SETUP_ENABLED:'yes'})).toThrow('SETUP_ENABLED');
+ });
+ it.each([[false,false],[false,true],[true,false]])('serves setup without relay or voice allocation when calls=%s and pilot=%s',async(calls,pilot)=>{
+  const f=await fixture(calls,pilot);await f.service.start();
+  expect((await f.service.app.request('/ready')).status).toBe(200);
+  expect(await f.service.setup.status()).toMatchObject({setupAvailable:true});
+  expect(mocks.startRelay).not.toHaveBeenCalled();expect(mocks.prewarm).not.toHaveBeenCalled();
+ });
+ it('starts relay only for the call pilot and removes a holder whose project is no longer eligible',async()=>{
+  vi.useFakeTimers();const f=await fixture(true,true);await f.service.start();
+  expect(mocks.prewarm).toHaveBeenCalledOnce();expect(mocks.startRelay).toHaveBeenCalledOnce();
+  await f.store.mutate<Binding>('bindings',f.binding.id,b=>({...b,projectId:randomUUID()}));
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(mocks.stopRelay).toHaveBeenCalledOnce();expect(mocks.startRelay).toHaveBeenCalledOnce();
+ });
+});

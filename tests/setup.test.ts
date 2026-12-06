@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { MemoryStore } from '../src/store.js';
 import { Sealer, fieldAad } from '../src/seal.js';
+import { TurnService } from '../src/kindroid/turns.js';
 import { SetupService } from '../src/setup.js';
 import type { ChertControl, KindroidGrant } from '../src/chert/control.js';
 import type { Binding, Setup, OutboundPolicy } from '../src/models.js';
@@ -9,7 +10,7 @@ import type { Binding, Setup, OutboundPolicy } from '../src/models.js';
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>((done) => { resolve = done; }); return { promise, resolve }; }
 async function until(check: () => boolean | Promise<boolean>) { for (let i = 0; i < 100; i += 1) { if (await check()) return; await new Promise((resolve) => setImmediate(resolve)); } throw new Error('condition_not_reached'); }
 
-async function fixture() {
+async function fixture(options: { setupEnabled?: boolean; callsEnabled?: boolean; pilot?: boolean; outboundEnabled?: boolean } = {}) {
   const store = new MemoryStore(); const seal = new Sealer(new Map([[1, Buffer.alloc(32, 13)]]));
   const id = randomUUID(); const sessionId = randomUUID(); const projectId = randomUUID(); const lineId = randomUUID();
   const grant: KindroidGrant = { access: 'private-access', refresh: 'private-refresh', expiresAt: Date.now() + 3_600_000, projectId, lineId, phone: '+15555550101' };
@@ -35,11 +36,60 @@ async function fixture() {
     setPolicy: vi.fn(async (_token: string, policy: Pick<OutboundPolicy, 'enabled' | 'timezone' | 'quietStart' | 'quietEnd'>): Promise<OutboundPolicy> => ({ ...policy, dailyCap: 3, cooldownSeconds: 3600, version: 1 })),
   };
   const hooks = { changed: vi.fn(async () => {}), disconnect: vi.fn(async (_id: string) => {}), callback: vi.fn(async (_id: string) => ({ status: 'preparing' })) };
-  const setup = new SetupService(store, control as unknown as ChertControl, seal, hooks, true, new Set([projectId]), 'https://kindroid.example');
+  const setup = new SetupService(store, control as unknown as ChertControl, seal, hooks, options.callsEnabled ?? true, new Set(options.pilot === false ? [] : [projectId]), 'https://kindroid.example', options.setupEnabled ?? false, options.outboundEnabled ?? true);
   return { store, seal, binding, grant, scope, sessionId, control, hooks, setup };
 }
 
 describe('Kindroid setup and authorization', () => {
+
+  it('opens public setup with no pilot, pairs without routing, and permits revocation', async () => {
+    const f = await fixture({ setupEnabled: true, callsEnabled: false, pilot: false });
+    await f.store.delete('bindings',f.binding.id);
+    const session = randomUUID();
+    expect(await f.setup.status()).toMatchObject({ step: 'start', setupAvailable: true });
+    await f.setup.startLogin(session); await f.setup.pollLogin(session);
+    expect((await f.setup.status(session)).step).toBe('kin');
+    await f.setup.selectKin(session,'selected-kin','Test Kin','connector');
+    const selected=await f.setup.bindingForSession(session);
+    const appToken=f.seal.open(selected.pairing!.appToken,fieldAad(selected.id,'appToken'));
+    const turns=new TurnService({store:f.store,seal:f.seal});
+    await turns.register(`Bearer ${appToken}`,{appInstanceId:randomUUID(),kinId:'selected-kin',webhookUrl:'https://in.kinusercontent.com/synthetic-public-setup'});
+    await turns.close();
+    expect(await f.setup.status(session)).toMatchObject({ step: 'pair', paired: true, callsEnabled: false, activationAvailable: false, outboundAvailable: false, notice: 'calls_paused' });
+    f.control.lines.mockClear();
+    await expect(f.setup.activate(session)).rejects.toThrow('calls_paused');
+    await expect(f.setup.requestCallback(session)).rejects.toThrow('calls_paused');
+    for (const call of [f.control.lines, f.control.allowance, f.control.enroll, f.control.activate, f.control.registerPairing, f.hooks.callback]) expect(call).not.toHaveBeenCalled();
+    expect((await f.store.get<Binding>('bindings',selected.id))?.status).toBe('setup');
+    await f.setup.disconnect(session); await f.setup.finishDisconnect(selected.id);
+    expect((await f.setup.status(session)).step).toBe('disconnected');
+    expect(f.control.revokeGrant).toHaveBeenCalledWith(f.grant.refresh);
+  });
+
+  it('keeps setup paused by default with an empty allowlist', async () => {
+    const f = await fixture({ pilot: false });
+    expect(await f.setup.status()).toMatchObject({ setupAvailable: false, notice: 'pilot_paused' });
+    await expect(f.setup.startLogin(randomUUID())).rejects.toThrow('pilot_paused');
+    expect(f.control.startLogin).not.toHaveBeenCalled();
+  });
+
+  it.each([{ callsEnabled: true, pilot: false }, { callsEnabled: false, pilot: true }])('does not activate a public binding outside the call gate: %j', async options => {
+    const f = await fixture({ ...options, setupEnabled: true });
+    await expect(f.setup.activate(f.sessionId)).rejects.toThrow('calls_paused');
+    for (const call of [f.control.allowance, f.control.enroll, f.control.activate, f.control.registerPairing]) expect(call).not.toHaveBeenCalled();
+  });
+
+  it.each([{ callsEnabled: false }, { pilot: false }, { outboundEnabled: false }])('blocks new consent but permits disabling existing consent when unavailable: %j', async options => {
+    const f = await fixture(options);
+    await f.store.mutate<Binding>('bindings',f.binding.id,b=>({...b,status:'ready'}));
+    const policy = { enabled: true, timezone:'UTC',quietStart:'22:00',quietEnd:'08:00' };
+    await expect(f.setup.setPolicy(f.sessionId,policy)).rejects.toThrow('calls_paused');
+    expect(f.control.setPolicy).not.toHaveBeenCalled();
+    await f.setup.setPolicy(f.sessionId,{...policy,enabled:false});
+    expect(f.control.setPolicy).toHaveBeenCalledWith(f.grant.access,{...policy,enabled:false});
+    expect((await f.setup.status(f.sessionId)).outboundAvailable).toBe(false);
+  });
+
   async function reconnectFixture() {
     const f = await fixture(); await f.setup.activate(f.sessionId);
     await f.store.mutate<Binding>('bindings', f.binding.id, b => ({ ...b, outbound: { enabled: true, timezone: 'America/New_York', quietStart: '22:00', quietEnd: '08:00', dailyCap: 3, cooldownSeconds: 3600, version: 20 } }));

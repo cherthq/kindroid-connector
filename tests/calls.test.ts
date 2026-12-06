@@ -77,7 +77,7 @@ async function fixture(realTurns = false) {
     await actualTurns!.event(`Bearer ${appToken}`, payload.turnId as string, { ...identity, sequence: 1, type: 'complete' });
     return new Response(null, { status: 202 });
   } }) : undefined;
-  const config: CallsConfig = { enabled: true, outboundEnabled: true, maxSeconds: 180, observeGraceMs: 100 };
+  const config: CallsConfig = { enabled: true, pilotProjects: new Set([binding.projectId]), outboundEnabled: true, maxSeconds: 180, observeGraceMs: 100 };
   const calls = new Calls(store, setup as unknown as SetupService, seal, rooms, voice, actualTurns ?? turns as unknown as TurnService, config, silentLogger);
   cleanups.push(async () => { await calls.stop(); await actualTurns?.close(); });
   function offer(): Incoming {
@@ -92,8 +92,48 @@ async function fixture(realTurns = false) {
 }
 
 describe('inbound Kindroid call bridge', () => {
-  it.each(['wrong owner', 'missing owner', 'video', 'wrong scope', 'disabled', 'no minutes'])('rejects %s before allocating media', async (reason) => {
+
+  it('does not replay an accepted offer after the project leaves the call pilot', async () => {
+    const f=await fixture();const offer=f.offer();
+    expect((await f.calls.incoming(f.binding.id,offer)).action).toBe('accept');
+    f.config.pilotProjects=new Set();
+    expect((await f.calls.incoming(f.binding.id,offer)).action).toBe('decline');
+    expect(f.rooms.create).toHaveBeenCalledOnce();
+  });
+
+  it('rejects a project removed while media is joining', async () => {
+    const f=await fixture();const joined=deferred<void>(); f.handle.joined=joined.promise;
+    const incoming=f.calls.incoming(f.binding.id,f.offer());
+    await until(()=>f.voice.start.mock.calls.length===1);
+    f.config.pilotProjects=new Set();joined.resolve();
+    expect((await incoming).action).toBe('decline');
+    expect(f.rooms.delete).toHaveBeenCalledOnce();
+  });
+
+  it.each(['disabled','nonpilot'])('rejects new and repeated outbound requests when %s', async reason => {
+    const f=await fixture();const requestId=randomUUID();
+    await f.calls.requestCallback(f.binding.id,requestId);
+    await until(()=>f.control.callback.mock.calls.length===1);
+    if(reason==='disabled')f.config.enabled=false;else f.config.pilotProjects=new Set();
+    await expect(f.calls.requestCallback(f.binding.id,requestId)).rejects.toThrow('forbidden');
+    await expect(f.calls.requestCallback(f.binding.id,randomUUID())).rejects.toThrow('forbidden');
+    expect(f.control.callback).toHaveBeenCalledOnce();
+  });
+
+  it('never dials when a project leaves the pilot while outbound media joins', async () => {
+    const f=await fixture();const joined=deferred<void>();f.handle.joined=joined.promise;
+    const requestId=randomUUID();await f.calls.requestCallback(f.binding.id,requestId);
+    await until(()=>f.voice.start.mock.calls.length===1);
+    f.config.pilotProjects=new Set();joined.resolve();
+    await until(async()=>!!(await f.record(requestId))?.terminal);
+    expect(f.control.callback).not.toHaveBeenCalled();
+    expect(f.rooms.delete).toHaveBeenCalledOnce();
+  });
+
+  it.each(['wrong owner', 'missing owner', 'video', 'wrong scope', 'disabled', 'nonpilot', 'empty pilot', 'no minutes'])('rejects %s before allocating media', async (reason) => {
     const f = await fixture(); const offer = f.offer();
+    if (reason === 'nonpilot') f.config.pilotProjects = new Set([randomUUID()]);
+    if (reason === 'empty pilot') f.config.pilotProjects = new Set();
     if (reason === 'wrong owner') offer.from = { type: 'phone_number', value: '+15555550102' };
     if (reason === 'missing owner') offer.from = null;
     if (reason === 'video') offer.media.video = true;

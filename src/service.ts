@@ -1,3 +1,4 @@
+import { callsAllowed } from "./access.js";
 import type { Config } from "./config.js";
 import type { Store } from "./store.js";
 import { Serial } from "./store.js";
@@ -38,6 +39,8 @@ export function createService(config: Config, store: Store, log: Logger) {
   const turns = new TurnService({store,seal});
   const rooms=new LiveKitRooms({url:config.LIVEKIT_URL,apiKey:config.LIVEKIT_API_KEY,apiSecret:config.LIVEKIT_API_SECRET});
   const voice=new LiveKitVoice({openaiApiKey:config.OPENAI_API_KEY,sttModel:config.VOICE_STT_MODEL,ttsModel:config.VOICE_TTS_MODEL,ttsVoice:config.VOICE_TTS_VOICE,thinkingCueMs:0},log);
+  const pilotProjects = new Set(config.PILOT_PROJECT_IDS.split(",").map(s=>s.trim()).filter(Boolean));
+  const canCall = (b:Binding) => callsAllowed(config.CALLS_ENABLED === "true",pilotProjects,b.projectId);
   const holders = new Map<string, RelayConnection>();
   const serial = new Serial();
   let running = false;
@@ -57,14 +60,12 @@ export function createService(config: Config, store: Store, log: Logger) {
       },
     },
     config.CALLS_ENABLED === "true",
-    new Set(
-      config.PILOT_PROJECT_IDS.split(",")
-        .map((s) => s.trim())
-        .filter(Boolean),
-    ),
+    pilotProjects,
     config.PUBLIC_ORIGIN,
+    config.SETUP_ENABLED === "true",
+    config.OUTBOUND_ENABLED === "true",
   );
-  const calls: Calls=new Calls(store,setup,seal,rooms,voice,turns,{enabled:config.CALLS_ENABLED==='true',outboundEnabled:config.OUTBOUND_ENABLED==='true',maxSeconds:config.MAX_CALL_SECONDS},log);
+  const calls: Calls=new Calls(store,setup,seal,rooms,voice,turns,{enabled:config.CALLS_ENABLED==='true',pilotProjects,outboundEnabled:config.OUTBOUND_ENABLED==='true',maxSeconds:config.MAX_CALL_SECONDS},log);
   const appRoutes=turns.appRoutes();
   appRoutes.post('/v1/callbacks',bodyLimit({maxSize:4096}),async c=>{
     if(c.req.header('origin'))return c.json({error:'browser_origin_not_allowed'},403);
@@ -97,7 +98,7 @@ export function createService(config: Config, store: Store, log: Logger) {
       for (const [id, holder] of holders) {
         if (
           !running ||
-          !bindings.some((b) => b.id === id && b.status === "ready")
+          !bindings.some((b) => b.id === id && b.status === "ready" && canCall(b))
         ) {
           holder.stop();
           holders.delete(id);
@@ -106,6 +107,7 @@ export function createService(config: Config, store: Store, log: Logger) {
       if (!running || config.CALLS_ENABLED !== "true") return;
       for (const b of bindings) {
         if (
+          !canCall(b) ||
           b.status !== "ready" ||
           !b.scope ||
           !b.connection ||
@@ -171,7 +173,7 @@ export function createService(config: Config, store: Store, log: Logger) {
     async start() {
       await turns.recover();
       await calls.recover();
-      await voice.prewarm();
+      if(config.CALLS_ENABLED === "true" && pilotProjects.size) await voice.prewarm();
       running = true;
       await sync();
       void tick();

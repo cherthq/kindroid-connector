@@ -1,3 +1,4 @@
+import {callsAllowed} from './access.js';
 import {randomUUID} from 'node:crypto';
 import {Budget,systemClock,acceptFor,declineFor,rebaseDecision,scopeOf,sameScope,type Incoming,type Decision,type Receipt,type Lifecycle,type Cancel} from './chert/protocol.js';
 import type {RelayHandler} from './chert/relay.js';
@@ -10,7 +11,7 @@ import type {Logger} from './log.js';
 import {identities,type MediaRooms,type PreparedRoom} from './media/rooms.js';
 import type {VoiceRunner,VoiceCall} from './voice/session.js';
 import type {TurnService} from './kindroid/turns.js';
-export interface CallsConfig{enabled:boolean;outboundEnabled:boolean;maxSeconds:number;observeGraceMs?:number;}
+export interface CallsConfig{enabled:boolean;pilotProjects:ReadonlySet<string>;outboundEnabled:boolean;maxSeconds:number;observeGraceMs?:number;}
 const transient=(e:unknown)=>e instanceof ChertError&&['network','server','rate_limited'].includes(e.kind);
 export class Calls{
  private offers=new Serial();private updates=new Serial();private handles=new Map<string,VoiceCall>();
@@ -18,9 +19,10 @@ export class Calls{
  constructor(private store:Store,private setup:SetupService,private seal:Sealer,private rooms:MediaRooms,private voice:VoiceRunner,private turns:TurnService,private config:CallsConfig,private log:Logger){}
  handler(bindingId:string):RelayHandler{return {incoming:f=>this.incoming(bindingId,f),committed:f=>this.committed(f),lifecycle:f=>this.lifecycle(f),cancel:f=>this.cancel(f)};}
  private async update(id:string,fn:(row:CallRecord)=>void){return this.updates.run(id,async()=>{if(!await this.store.get<CallRecord>('calls',id))return;return this.store.mutate<CallRecord>('calls',id,row=>{fn(row);return row;});});}
+ private allowed(b:Binding|undefined):b is Binding{return !!b&&callsAllowed(this.config.enabled,this.config.pilotProjects,b.projectId)&&!this.stopped&&b.status==='ready';}
  private async eligible(bindingId:string,f?:Incoming){
   const b=await this.store.get<Binding>('bindings',bindingId);
-  if(!this.config.enabled||this.stopped||b?.status!=='ready'||b.kindroidBlockedTurnId||!b.scope||!b.kinId||!b.pairing?.appInstanceId||!b.pairing.webhook)throw new Error('forbidden');
+  if(!this.allowed(b)||b.kindroidBlockedTurnId||!b.scope||!b.kinId||!b.pairing?.appInstanceId||!b.pairing.webhook)throw new Error('forbidden');
   if(f&&(!sameScope(b.scope,f,false)||f.media.video||f.from?.type!=='phone_number'||this.seal.open(b.phone,fieldAad(b.id,'phone'))!==f.from.value))throw new Error('forbidden');
   const token=await this.setup.token(b.id);const [lines,allowance]=await Promise.all([this.setup.control.lines(token,b.projectId),this.setup.control.allowance(token,b.projectId)]);
   const line=lines.find(l=>l.id===b.lineId);if(!line||!line.supports_audio||(line.current_call_id&&line.current_call_id!==f?.call_id)||(line.status!=='available'&&line.current_call_id!==f?.call_id))throw new Error('line_unavailable');
@@ -32,7 +34,7 @@ export class Calls{
  private async offer(bindingId:string,f:Incoming):Promise<Decision>{
   const prior=await this.store.get<CallRecord>('calls',f.call_id);
   if(prior){const b=await this.store.get<Binding>('bindings',bindingId);
-   if(this.stopped||!this.config.enabled||b?.status!=='ready')return declineFor(f,'forbidden');
+   if(!this.allowed(b))return declineFor(f,'forbidden');
    if(prior.bindingId!==bindingId||prior.requestId!==f.request_id||!sameScope(prior.scope,f,false)||prior.callerDigest!==this.seal.digest(JSON.stringify(f.from),'call-caller')||f.media.video)return declineFor(f,'request_conflict');
    const work=this.preparing.get(f.call_id);if(work)return rebaseDecision(await work,f);
    if(prior.decision&&!prior.terminal&&['accepted','active'].includes(prior.state))return rebaseDecision(JSON.parse(this.seal.open(prior.decision,fieldAad(prior.id,'decision'))) as Decision,f);
@@ -58,7 +60,7 @@ export class Calls{
    const room=await this.rooms.create({callId:c.id,expiresAt:expiry,serverNow:()=>budget.serverNow()});await this.update(c.id,row=>{row.roomDeleted=false;});
    if((await this.store.get<CallRecord>('calls',c.id))?.state!=='preparing')throw new Error('cancelled');
    const handle=this.startVoice(c,b,room);await handle.joined;budget.assert(true);
-   const current=await this.store.get<Binding>('bindings',b.id);if(current?.status!=='ready'||current.pairingGeneration!==b.pairingGeneration)throw new Error('revoked');
+   const current=await this.store.get<Binding>('bindings',b.id);if(!this.allowed(current)||current.pairingGeneration!==b.pairingGeneration)throw new Error('revoked');
    const decision=acceptFor(f,{livekitUrl:room.livekitUrl,participantToken:room.participantToken,remoteParticipantIdentity:room.agentIdentity,sessionExpiresAt:expiry});
    await this.update(c.id,row=>{if(row.state!=='preparing')throw new Error('cancelled');row.state='accepted';row.decision=this.seal.seal(JSON.stringify(decision),fieldAad(c.id,'decision'));});
    this.watch(c.id);return decision;
@@ -78,7 +80,7 @@ export class Calls{
   const start=Date.now();let greeted=false;let polled=Date.now();let allowanceAt=0;
   while(!this.stopped){
    const c=await this.store.get<CallRecord>('calls',id);if(!c||c.terminal||c.state==='cleanup')return;
-   const b=await this.store.get<Binding>('bindings',c.bindingId);if(b?.status!=='ready'||Date.now()>=c.expiresAt){await this.end(id,'limit_or_revocation');return;}
+   const b=await this.store.get<Binding>('bindings',c.bindingId);if(!this.allowed(b)||Date.now()>=c.expiresAt){await this.end(id,'limit_or_revocation');return;}
    let readiness:CallReadiness='waiting';
    try{const token=await this.setup.token(b.id);
     if(Date.now()-allowanceAt>5000){const allowance=await this.setup.control.allowance(token,b.projectId);allowanceAt=Date.now();const minutes=allowance?.minutes_left??allowance?.trial_minutes_left;if(!allowance||(allowance.shared!==false&&(typeof minutes!=='number'||minutes<=0))){await this.end(id,'allowance_exhausted');return;}}
@@ -94,6 +96,7 @@ export class Calls{
  async requestCallback(bindingId:string,requestId:string=randomUUID()):Promise<{status:string;request_id:string;call_id?:string}>{
   if(!this.config.outboundEnabled)throw new Error('outbound_disabled');
   return this.offers.run(requestId,async()=>{
+   if(!this.allowed(await this.store.get<Binding>('bindings',bindingId)))throw new Error('forbidden');
    const existing=await this.store.get<CallRecord>('calls',requestId);if(existing){if(existing.bindingId!==bindingId||existing.direction!=='outbound')throw new Error('request_conflict');return {status:existing.state,request_id:requestId,...(typeof existing.chertCallId==='string'?{call_id:existing.chertCallId}:{})};}
    const {b,seconds}=await this.eligible(bindingId);const policy=await this.setup.control.policy(await this.setup.token(b.id));if(!policy.enabled)throw new Error('outbound_disabled');
    const row:CallRecord={id:requestId,bindingId,requestId,scope:b.scope!,createdAt:Date.now(),expiresAt:Date.now()+seconds*1000,state:'claimed',terminal:false,roomName:identities(requestId).roomName,callerDigest:b.ownerDigest,direction:'outbound',preparing:true};
@@ -108,8 +111,9 @@ export class Calls{
    const room=await this.rooms.create({callId:c.id,expiresAt:c.expiresAt});await this.update(c.id,row=>{row.roomDeleted=false;});
    if((await this.store.get<CallRecord>('calls',c.id))?.state!=='preparing')throw new Error('cancelled');
    const handle=this.startVoice(c,b,room);await handle.joined;
-   const fresh=await this.store.get<Binding>('bindings',b.id);if(this.stopped||fresh?.status!=='ready'||fresh.pairingGeneration!==b.pairingGeneration)throw new Error('revoked');
+   const fresh=await this.store.get<Binding>('bindings',b.id);if(!this.allowed(fresh)||fresh.pairingGeneration!==b.pairingGeneration)throw new Error('revoked');
    const token=await this.setup.token(b.id);const current=await this.store.get<CallRecord>('calls',c.id);if(current?.state!=='preparing')throw new Error('cancelled');
+   if(!this.allowed(await this.store.get<Binding>('bindings',b.id)))throw new Error('revoked');
    await this.update(c.id,row=>{row.dialSubmitted=true;});
    const result=await this.setup.control.callback(token,{request_id:c.requestId,binding_id:b.scope!.binding_id,pairing_generation:b.pairingGeneration,livekit_url:room.livekitUrl,participant_token:room.participantToken,remote_participant_identity:room.agentIdentity});
    if(result.call_id){await this.update(c.id,row=>{row.chertCallId=result.call_id;if(row.state==='preparing')row.state='accepted';});this.watch(c.id);}

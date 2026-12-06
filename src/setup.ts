@@ -1,3 +1,4 @@
+import { setupAvailable, setupAllowed, callsAllowed } from "./access.js";
 import { randomUUID, randomBytes, generateKeyPairSync } from "node:crypto";
 import {
   ChertControl,
@@ -28,6 +29,8 @@ export class SetupService {
     readonly callsEnabled: boolean,
     private readonly pilotProjects: Set<string>,
     readonly origin: string,
+    readonly setupEnabled = false,
+    readonly outboundEnabled = false,
   ) {}
   private pack(id: string, field: string, value: unknown) {
     return this.seal.seal(JSON.stringify(value), fieldAad(id, field));
@@ -82,7 +85,7 @@ export class SetupService {
     return this.control.cleanupCall(g.refresh, b.projectId, b.lineId, callId);
   }
   async startLogin(id: string) {
-    if(!this.pilotProjects.size)throw new Error("pilot_paused");
+    if(!setupAvailable(this.setupEnabled,this.pilotProjects))throw new Error("pilot_paused");
     await this.serial.run(id, async () => {
       const current = await this.store.get<Setup>("setups", id);
       if (
@@ -117,7 +120,7 @@ export class SetupService {
       if (result.status === "pending") return;
       if (result.status === "expired") throw new Error("login_expired");
       const g = result.grant;
-      if (!this.pilotProjects.has(g.projectId)) {
+      if (!setupAllowed(this.setupEnabled,this.pilotProjects,g.projectId)) {
         await this.control.revokeGrant(g.refresh);
         throw new Error("pilot_invite_required");
       }
@@ -256,6 +259,7 @@ export class SetupService {
       const chosen=await this.bindingForSession(session);
       await this.scopes.run(`${chosen.projectId}:${chosen.lineId}`,async()=>{
         const b=await this.bindingForSession(session);await this.assertIdle(b);
+        if(!callsAllowed(this.callsEnabled,this.pilotProjects,b.projectId))throw new Error('calls_paused');
         if(!b.kinId||!b.pairing?.appInstanceId||!b.pairing.webhook)throw new Error('pairing_required');
         const token=await this.token(b.id);const lines=await this.control.lines(token,b.projectId);const line=lines.find(l=>l.id===b.lineId);
         if(!line||!line.supports_audio||line.current_call_id)throw new Error('line_busy');
@@ -278,10 +282,11 @@ export class SetupService {
   async setVoice(session:string,voice:VoiceMode){const b=await this.bindingForSession(session);await this.assertIdle(b);if(!['connector','native'].includes(voice))throw new Error('invalid_voice');await this.store.mutate<Binding>('bindings',b.id,c=>{if(['disconnecting','disconnected'].includes(c.status)||c.pairingGeneration!==b.pairingGeneration)throw new Error('connection_disabled');return {...c,voice};});}
   async setPolicy(session:string,policy:Pick<OutboundPolicy,'enabled'|'timezone'|'quietStart'|'quietEnd'>){
     const b=await this.bindingForSession(session);if(b.status!=='ready')throw new Error('pairing_required');
+    if(policy.enabled&&(!this.outboundEnabled||!callsAllowed(this.callsEnabled,this.pilotProjects,b.projectId)))throw new Error('calls_paused');
     const token=await this.token(b.id);const saved=await this.control.setPolicy(token,policy);
     await this.store.mutate<Binding>('bindings',b.id,c=>{if(c.status!=='ready'||c.pairingGeneration!==b.pairingGeneration)throw new Error('connection_disabled');if(this.unpack<KindroidGrant>(b.id,'grant',c.grant).access!==token)throw new Error('connection_changed');if(c.outbound&&c.outbound.version>saved.version)return c;return {...c,outbound:saved};});
   }
-  async requestCallback(session:string){const b=await this.bindingForSession(session);if(b.status!=='ready')throw new Error('pairing_required');return this.hooks.callback(b.id);}
+  async requestCallback(session:string){const b=await this.bindingForSession(session);if(!this.outboundEnabled||!callsAllowed(this.callsEnabled,this.pilotProjects,b.projectId))throw new Error('calls_paused');if(b.status!=='ready')throw new Error('pairing_required');return this.hooks.callback(b.id);}
   async disconnect(session:string){
     const b=await this.bindingForSession(session);
     await this.store.mutate<Binding>('bindings',b.id,c=>c.status==='disconnected'?c:{...c,status:'disconnecting',outbound:c.outbound?{...c.outbound,enabled:false}:undefined,pairingGeneration:c.pairingGeneration+1});
@@ -294,15 +299,18 @@ export class SetupService {
     await this.store.mutate<Binding>('bindings',id,c=>{c.status='disconnected';c.grant='';c.phone='';c.line='';delete c.pairing;delete c.connection;delete c.recovery;delete c.scope;return c;});
   }
   async status(id?:string):Promise<WebView>{
-    if(!id)return {step:'start',setupAvailable:this.pilotProjects.size>0,notice:this.pilotProjects.size?undefined:'pilot_paused'};const s=await this.store.get<Setup>('setups',id);if(!s||s.expiresAt<Date.now())return {step:'start',setupAvailable:this.pilotProjects.size>0,notice:this.pilotProjects.size?undefined:'pilot_paused'};
+    const start:WebView={step:'start',setupAvailable:setupAvailable(this.setupEnabled,this.pilotProjects),notice:setupAvailable(this.setupEnabled,this.pilotProjects)?undefined:'pilot_paused'};
+    if(!id)return start;const s=await this.store.get<Setup>('setups',id);if(!s||s.expiresAt<Date.now())return start;
     if(s.login){const l=this.unpack<LoginStart>(id,'login',s.login);return {step:'signin',login:{url:l.verificationUrlComplete,code:l.userCode,expiresAt:(s.loginStartedAt??0)+l.expiresIn*1000}};}
-    if(!s.bindingId)return {step:'start',setupAvailable:this.pilotProjects.size>0,notice:this.pilotProjects.size?undefined:'pilot_paused'};const b=await this.store.get<Binding>('bindings',s.bindingId);if(!b)return {step:'start',setupAvailable:this.pilotProjects.size>0,notice:this.pilotProjects.size?undefined:'pilot_paused'};
+    if(!s.bindingId)return start;const b=await this.store.get<Binding>('bindings',s.bindingId);if(!b)return start;
     if(b.status==='disconnected')return {step:'disconnected'};
     const busy=(await this.store.openCalls<CallRecord>()).some(c=>c.bindingId===b.id);
     const common={projectName:b.projectName,line:this.seal.open(b.line,fieldAad(b.id,'line')),ownerLast4:this.seal.open(b.phone,fieldAad(b.id,'phone')).slice(-4),
       minutesLeft:b.minutesLeft,kin:b.kinId?{id:b.kinId,name:b.kinName??'Your Kin'}:undefined,voice:b.voice,
-      callsEnabled:this.callsEnabled&&b.status==='ready'&&!busy&&!b.kindroidBlockedTurnId,outbound:b.outbound,
-      nativeEnabled:true,nativePreviewAvailable:false,notice:busy?'call_in_progress':b.kindroidBlockedTurnId?'reconciliation_required':b.reason};
+      activationAvailable:callsAllowed(this.callsEnabled,this.pilotProjects,b.projectId)&&!busy&&!b.kindroidBlockedTurnId,
+      callsEnabled:callsAllowed(this.callsEnabled,this.pilotProjects,b.projectId)&&b.status==='ready'&&!busy&&!b.kindroidBlockedTurnId,
+      outboundAvailable:this.outboundEnabled&&callsAllowed(this.callsEnabled,this.pilotProjects,b.projectId)&&b.status==='ready'&&!busy&&!b.kindroidBlockedTurnId,outbound:b.outbound,
+      nativeEnabled:true,nativePreviewAvailable:false,notice:busy?'call_in_progress':b.kindroidBlockedTurnId?'reconciliation_required':!callsAllowed(this.callsEnabled,this.pilotProjects,b.projectId)?'calls_paused':b.reason};
     if(b.status==='disconnecting')return {step:'disconnecting',...common};
     if(b.status==='ready')return {step:'ready',...common};
     if(b.pairing)return {step:'pair',...common,appToken:b.pairing.appInstanceId?undefined:this.seal.open(b.pairing.appToken,fieldAad(b.id,'appToken')),bundleDownloadUrl:'/setup/bundle',expiresAt:b.pairing.expiresAt,paired:!!b.pairing.appInstanceId};

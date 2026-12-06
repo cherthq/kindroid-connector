@@ -9,7 +9,7 @@ import { ASSETS, PREVIEW } from '../src/web/assets.js';
 const origin = 'https://kindroid.example';
 const ready: WebView = {
   step: 'ready', projectName: 'Test project', kin: { id: 'test-kin', name: 'Test Kin' },
-  line: '+15555550123', ownerLast4: '0123', callsEnabled: true, voice: 'connector', minutesLeft: 12,
+  line: '+15555550123', ownerLast4: '0123', callsEnabled: true, activationAvailable: true, outboundAvailable: true, voice: 'connector', minutesLeft: 12,
   nativeEnabled: true,
 };
 
@@ -215,5 +215,24 @@ describe('call assets and voice disclosures', () => {
     expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
     expect(html).not.toContain('<img onerror=x>');
     expect(page({ step: 'disconnected' }, 'nonce', 'csrf', origin)).toContain('remove the calling app');
+  });
+});
+
+
+describe('setup without pilot call access', () => {
+  it('shows paired setup completion, hides call activation, and allows disconnect', async () => {
+    const f=fixture({...ready,step:'pair',paired:true,callsEnabled:false,activationAvailable:false,outboundAvailable:false});
+    const html=await (await f.get()).text();
+    expect(html).toContain('Setup complete');expect(html).toContain('Calls are paused');
+    expect(html).not.toContain('action="/setup/activate"');expect(html).not.toContain('Enable FaceTime Audio');
+    expect(html).toContain('action="/disconnect"');expect(html).not.toContain('facetime-audio:');
+    expect((await f.post('/disconnect',{})).status).toBe(200);
+    expect(f.services.disconnect).toHaveBeenCalledOnce();
+  });
+  it('hides opt-in and callback while retaining the existing opt-out', async () => {
+    const f=fixture({...ready,callsEnabled:false,outboundAvailable:false,outbound:{enabled:true,timezone:'UTC',quietStart:'22:00',quietEnd:'08:00',dailyCap:3,cooldownSeconds:3600,version:1}});
+    const html=await (await f.get()).text();
+    expect(html).not.toContain('type="checkbox" name="enabled"');expect(html).not.toContain('action="/setup/callback"');
+    expect(html).toContain('Turn off calls from my Kin');expect(html).toContain('name="enabled" value="false"');
   });
 });

@@ -31,8 +31,10 @@ a random 32-byte base64 `SEAL_KEY` and a separate Chert client credential. The C
 control plane needs the matching Kindroid routes and reviewed additive migrations.
 Never configure a `kn_` account key on this server.
 
-`CALLS_ENABLED` and `OUTBOUND_ENABLED` default off. `PILOT_PROJECT_IDS` is an explicit
-allowlist. The database migration is a separate command; runtime startup checks the
+`SETUP_ENABLED`, `CALLS_ENABLED`, and `OUTBOUND_ENABLED` default off. Public setup
+can be opened with `SETUP_ENABLED=true` while calls remain paused. `PILOT_PROJECT_IDS` is an explicit
+call allowlist even when public setup is open; an empty list permits no calls.
+The database migration is a separate command; runtime startup checks the
 schema and obtains an exclusive database lease. Lost leases stop the process.
 
 See [deployment and acceptance](docs/callable-deployment.md),
