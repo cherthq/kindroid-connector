@@ -49,6 +49,14 @@ describe('independent sponsored phone demo review',()=>{
     expect((await f.phone.begin(f.browserId)).phrase).toBe(f.remote.phrase);
     expect(JSON.stringify(await f.store.list('setups'))).not.toContain(f.remote.phrase);
   });
+  it('explains a phone route conflict without exposing another project or a call link',async()=>{
+    const f=await fixture();await f.phone.start();await f.phone.begin(f.browserId);
+    f.remote.status='expired';f.remote.unavailable_reason='phone_already_connected';
+    const view=await f.phone.status(f.browserId);
+    expect(view).toMatchObject({verified:false,canCall:false});
+    expect(view.notice).toContain('already connected to another app');
+    expect(view.phrase).toBeUndefined();
+  });
   it('ends only the current browser guest and erases its local capability',async()=>{
     const f=await fixture();await f.phone.start();await f.phone.begin(f.browserId);
     await f.phone.end(randomUUID());expect(f.control.endSession).not.toHaveBeenCalled();

@@ -61,7 +61,7 @@ export class PhoneDemo {
    ...(remote&&usableLine(remote.receiving_number)?{line:remote.receiving_number}:{}),
    ...(remote?.status==='pending'&&remote.phrase?{phrase:remote.phrase}:{}),
    ...(remote?{expiresAt:Date.parse(remote.expires_at)}:{}),
-   notice:!available?'The demo phone line is being connected. You can try a message below.':remote?.status==='expired'||remote?.status==='revoked'?'This phone session ended. Get a new hello code.':verified?(remote?.call_ready&&this.relayState==='active'&&kinReady?'Connected. Text Leilani or choose Call Kin. Use the same phone number as your FaceTime caller ID.':'Your phone is connected. FaceTime Audio is busy or not ready yet.'):remote?'Send the hello message from your iPhone, then check the connection.':'Get a hello code to connect your iPhone. No Chert sign-in needed.'};
+   notice:!available?'The demo phone line is being connected. You can try a message below.':remote?.unavailable_reason==='phone_already_connected'?'Your phone is already connected to another app on this number. Disconnect that connection, then get a new hello code.':remote?.status==='expired'||remote?.status==='revoked'?'This phone session ended. Get a new hello code.':verified?(remote?.call_ready&&this.relayState==='active'&&kinReady?'Connected. Text Leilani or choose Call Kin. Use the same phone number as your FaceTime caller ID.':'Your phone is connected. FaceTime Audio is busy or not ready yet.'):remote?'Send the hello message from your iPhone, then check the connection.':'Get a hello code to connect your iPhone. No Chert sign-in needed.'};
  }
  async status(browserId:string):Promise<DemoPhoneView>{
   const row=await this.o.store.get<PhoneSession>('setups',`phone:${browserId}`);
