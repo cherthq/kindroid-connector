@@ -4,7 +4,8 @@ import { Calls, type CallsConfig } from '../src/calls.js';
 import { MemoryStore } from '../src/store.js';
 import { Sealer, fieldAad } from '../src/seal.js';
 import { silentLogger } from '../src/log.js';
-import { identities, type PreparedRoom } from '../src/media/rooms.js';
+import { identities, LiveKitRooms, type PreparedRoom } from '../src/media/rooms.js';
+import {RoomServiceClient} from 'livekit-server-sdk';
 import type { Binding, CallRecord } from '../src/models.js';
 import type { SetupService } from '../src/setup.js';
 import type { Incoming, Cancel, Lifecycle } from '../src/chert/protocol.js';
@@ -28,7 +29,7 @@ async function until(check: () => boolean | Promise<boolean>) {
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup(); });
 
-async function fixture(realTurns = false) {
+async function fixture(realTurns = false, realMedia = false) {
   const store = new MemoryStore();
   const seal = new Sealer(new Map([[1, Buffer.alloc(32, 7)]]));
   const bindingId = randomUUID(); const owner = '+15555550101';
@@ -60,8 +61,9 @@ async function fixture(realTurns = false) {
     callbackStatus: vi.fn(async (_token: string, _requestId: string): Promise<{ status: string; call_id?: string }> => ({ status: 'pending' })),
   };
   const setup = { control, token: vi.fn(async () => 'scoped-token'), cleanupCall: vi.fn(async (_bindingId: string, _callId: string) => ({ terminal: true })) };
-  const roomFor = (id: string): PreparedRoom => ({ ...identities(id), livekitUrl: 'wss://room.example.test', participantToken: 'bridge-token', agentToken: 'agent-token', agentIdentity: 'agent' });
-  const rooms = { create: vi.fn(async (input: { callId: string; expiresAt: number; serverNow?: () => number }) => roomFor(input.callId)), delete: vi.fn(async (_name: string) => {}) };
+  const actualRooms=realMedia?new LiveKitRooms({url:'wss://room.example.test',apiKey:'synthetic-api-key',apiSecret:'synthetic-test-secret-that-never-leaves-tests'}):undefined;
+  const roomFor = (id: string,expiresAt=Date.now()+180_000): PreparedRoom => ({ ...identities(id), livekitUrl: 'wss://room.example.test', participantToken: 'bridge-token', agentToken: 'agent-token', agentIdentity: 'agent',expiresAt:Math.floor(expiresAt) });
+  const rooms = { create: vi.fn(async (input: { callId: string; expiresAt: number; serverNow?: () => number }) => actualRooms?actualRooms.create(input):roomFor(input.callId,input.expiresAt)), delete: vi.fn(async (name: string) => {await actualRooms?.delete(name);}) };
   const end = deferred<string>();
   const handle = { joined: Promise.resolve(), ended: end.promise, greet: vi.fn(), notice: vi.fn(), bridgeSeen: () => true, metrics: () => ({}), end: vi.fn(async (reason: string) => { end.resolve(reason); }) };
   const voice = { prewarm: vi.fn(async () => {}), start: vi.fn((_spec: VoiceCallSpec) => handle) };
@@ -93,8 +95,8 @@ async function fixture(realTurns = false) {
 }
 
 describe('separate shared-demo call admission',()=>{
- async function guestFixture(){
-  const f=await fixture();const expiresAt=Date.now()+90_000;
+ async function guestFixture(realMedia=false){
+  const f=await fixture(false,realMedia);const expiresAt=Date.now()+90_000;
   await f.store.mutate<Binding>('bindings',f.binding.id,b=>({...b,kind:'shared-demo',pairing:undefined,phone:'',ownerDigest:''}));
   const authorize=vi.fn(async(_binding:Binding,_incoming:Incoming)=>({expiresAt}));
   const authorizeActive=vi.fn(async(_binding:Binding,_callId:string)=>({expiresAt}));
@@ -102,6 +104,39 @@ describe('separate shared-demo call admission',()=>{
   const offer=f.offer();offer.from={type:'phone_number',value:'+15555550202'};
   return {...f,authorize,authorizeActive,expiresAt,incoming:offer};
  }
+ it.each(['guest','customer'])('bounds %s acceptance and replay by the actual signed LiveKit JWT expiry',async kind=>{
+  const now=Math.floor(Date.now()/1000)*1000+789;const wall=vi.spyOn(Date,'now').mockReturnValue(now);
+  // Mock only the external room-service RPC. Both adapters, grant generation,
+  // JWT signing, and the production Calls acceptance path remain real.
+  const create=vi.spyOn(RoomServiceClient.prototype,'createRoom').mockResolvedValue({} as Awaited<ReturnType<RoomServiceClient['createRoom']>>);
+  const remove=vi.spyOn(RoomServiceClient.prototype,'deleteRoom').mockResolvedValue(undefined);
+  let f:Awaited<ReturnType<typeof fixture>>|undefined;
+  try{
+   f=kind==='guest'?await guestFixture(true):await fixture(false,true);
+   const offer=f.offer();const decision=await f.calls.incoming(f.binding.id,offer);expect(decision.action).toBe('accept');if(decision.action!=='accept')throw new Error('unexpected_decline');
+   const prepared=await f.rooms.create.mock.results[0]!.value;
+   const claims=(jwt:string)=>JSON.parse(Buffer.from(jwt.split('.')[1]!,'base64url').toString()) as {exp:number;sub:string};
+   const bridgeLimit=claims(decision.participant_token!).exp*1000,agentLimit=claims(prepared.agentToken).exp*1000;
+   expect(bridgeLimit%1000).toBe(0);expect(claims(decision.participant_token!).sub).toBe(prepared.bridgeIdentity);
+   expect(f.rooms.create.mock.calls[0]![0].expiresAt%1000).not.toBe(0);
+   expect(prepared.expiresAt).toBe(Math.min(bridgeLimit,agentLimit));
+   expect(decision.session_expires_at).toBeLessThanOrEqual(bridgeLimit);expect(decision.session_expires_at).toBeLessThanOrEqual(agentLimit);
+   expect(decision.session_expires_at).toBeLessThanOrEqual(offer.resource_expires_at);
+   if(kind==='guest')expect(decision.session_expires_at).toBeLessThanOrEqual(now+90_000);
+   expect((await f.record(offer.call_id))!.expiresAt).toBeLessThanOrEqual(bridgeLimit);
+   const replay=await f.calls.incoming(f.binding.id,{...offer,message_id:randomUUID(),connection_generation:2});expect(replay.action).toBe('accept');if(replay.action!=='accept')throw new Error('replay_declined');
+   expect(replay.session_expires_at).toBe(decision.session_expires_at);expect(replay.participant_token).toBe(decision.participant_token);expect(create).toHaveBeenCalledOnce();
+  }finally{await f?.calls.stop();create.mockRestore();remove.mockRestore();wall.mockRestore();}
+ });
+ it('does not accept a media grant that expires during the final guest authorization await',async()=>{
+  const now=Date.now();let elapsed=0;const wall=vi.spyOn(Date,'now').mockImplementation(()=>now+elapsed);const mono=vi.spyOn(performance,'now').mockImplementation(()=>elapsed);
+  let f:Awaited<ReturnType<typeof guestFixture>>|undefined;
+  try{
+   f=await guestFixture();const current=f;f.rooms.create.mockImplementation(async input=>({...current.roomFor(input.callId),expiresAt:now+1000}));
+   f.authorize.mockImplementationOnce(async()=>({expiresAt:current.expiresAt})).mockImplementationOnce(async()=>{elapsed=2000;return {expiresAt:current.expiresAt};});
+   const decision=await f.calls.incoming(f.binding.id,f.incoming);expect(decision.action).toBe('decline');expect(f.rooms.delete).toHaveBeenCalledOnce();expect((await f.record(f.incoming.call_id))?.terminal).toBe(true);
+  }finally{await f?.calls.stop();wall.mockRestore();mono.mockRestore();}
+ });
  it('admits only a backend-authorized guest without requiring private-app pairing or an owner phone',async()=>{
   const f=await guestFixture();expect((await f.calls.incoming(f.binding.id,f.incoming)).action).toBe('accept');
   expect(f.authorize).toHaveBeenCalledTimes(2);expect(f.authorize.mock.calls[0]![1]).toEqual(f.incoming);
@@ -333,6 +368,30 @@ describe('inbound Kindroid call bridge', () => {
 });
 
 describe('outbound Kindroid callbacks', () => {
+  it('does not submit an outbound token that expired while the voice agent joined',async()=>{
+    const now=Date.now();let elapsed=0;const wall=vi.spyOn(Date,'now').mockImplementation(()=>now+elapsed);let f:Awaited<ReturnType<typeof fixture>>|undefined;
+    try{
+      f=await fixture();const current=f,joined=deferred<void>();f.handle.joined=joined.promise;f.rooms.create.mockImplementation(async input=>({...current.roomFor(input.callId),expiresAt:now+1000}));
+      const requestId=randomUUID();await f.calls.requestCallback(f.binding.id,requestId);await until(()=>current.voice.start.mock.calls.length===1);elapsed=2000;joined.resolve();
+      await until(async()=>!!(await current.record(requestId))?.terminal);expect(f.control.callback).not.toHaveBeenCalled();expect(f.rooms.delete).toHaveBeenCalledOnce();
+    }finally{await f?.calls.stop();wall.mockRestore();}
+  });
+  it('bounds the outbound call journal by the actual bridge and agent token expiries',async()=>{
+    const now=Math.floor(Date.now()/1000)*1000+789;const wall=vi.spyOn(Date,'now').mockReturnValue(now);
+    const create=vi.spyOn(RoomServiceClient.prototype,'createRoom').mockResolvedValue({} as Awaited<ReturnType<RoomServiceClient['createRoom']>>);
+    const remove=vi.spyOn(RoomServiceClient.prototype,'deleteRoom').mockResolvedValue(undefined);
+    let f:Awaited<ReturnType<typeof fixture>>|undefined;
+    try{
+      f=await fixture(false,true);const requestId=randomUUID();await f.calls.requestCallback(f.binding.id,requestId);const active=f;
+      await until(()=>active.control.callback.mock.calls.length===1);await until(async()=>(await active.record(requestId))?.preparing===false);
+      const sent=f.control.callback.mock.calls[0]![1] as {participant_token:string};const prepared=await f.rooms.create.mock.results[0]!.value;
+      const expiry=(token:string)=>(JSON.parse(Buffer.from(token.split('.')[1]!,'base64url').toString()) as {exp:number}).exp*1000;
+      const tokenLimit=Math.min(expiry(sent.participant_token),expiry(prepared.agentToken));
+      expect(f.rooms.create.mock.calls[0]![0].expiresAt%1000).toBe(789);expect(tokenLimit%1000).toBe(0);expect(prepared.expiresAt).toBe(tokenLimit);
+      expect((await f.record(requestId))!.expiresAt).toBeLessThanOrEqual(tokenLimit);
+      await f.calls.requestCallback(f.binding.id,requestId);expect(f.control.callback).toHaveBeenCalledOnce();expect(create).toHaveBeenCalledOnce();
+    }finally{await f?.calls.stop();create.mockRestore();remove.mockRestore();wall.mockRestore();}
+  });
   it('deduplicates concurrent callback actions and dials only once after media is ready', async () => {
     const f = await fixture(); const requestId = randomUUID();
     const results = await Promise.all(Array.from({ length: 5 }, () => f.calls.requestCallback(f.binding.id, requestId)));

@@ -71,11 +71,17 @@ export class Calls{
   try{
    await this.update(c.id,row=>{if(row.state!=='claimed')throw new Error('cancelled');row.state='preparing';});budget.assert(true);
    const room=await this.rooms.create({callId:c.id,expiresAt:expiry,serverNow:()=>budget.serverNow()});await this.update(c.id,row=>{row.roomDeleted=false;});
+   // Signed media credentials use whole-second expiry. The accepted lease must
+   // fit the actual grants, not only the requested room/guest lifetime.
+   const acceptedExpiry=Math.min(expiry,room.expiresAt);
+   if(!Number.isSafeInteger(room.expiresAt)||acceptedExpiry<=budget.serverNow())throw new Error('media_expired');
+   await this.update(c.id,row=>{row.expiresAt=Math.min(row.expiresAt,Date.now()+acceptedExpiry-budget.serverNow());});
    if((await this.store.get<CallRecord>('calls',c.id))?.state!=='preparing')throw new Error('cancelled');
-   const handle=this.startVoice(c,b,room);await handle.joined;budget.assert(true);
+   const handle=this.startVoice(c,b,room);await handle.joined;budget.assert(true);if(acceptedExpiry<=budget.serverNow())throw new Error('media_expired');
    const current=await this.store.get<Binding>('bindings',b.id);if(!this.allowed(current)||current.pairingGeneration!==b.pairingGeneration)throw new Error('revoked');
    if(this.config.demo){const guest=await this.config.demo.authorize(current,f);budget.assert(true);if(!Number.isSafeInteger(guest.expiresAt)||guest.expiresAt<c.expiresAt||c.expiresAt<=Date.now())throw new Error('revoked');}
-   const decision=acceptFor(f,{livekitUrl:room.livekitUrl,participantToken:room.participantToken,remoteParticipantIdentity:room.agentIdentity,sessionExpiresAt:expiry});
+   if(acceptedExpiry<=budget.serverNow())throw new Error('media_expired');
+   const decision=acceptFor(f,{livekitUrl:room.livekitUrl,participantToken:room.participantToken,remoteParticipantIdentity:room.agentIdentity,sessionExpiresAt:acceptedExpiry});
    await this.update(c.id,row=>{if(row.state!=='preparing')throw new Error('cancelled');row.state='accepted';row.decision=this.seal.seal(JSON.stringify(decision),fieldAad(c.id,'decision'));});
    this.watch(c.id);return decision;
   }catch{await this.end(c.id,'preparation_failed');return declineFor(f,'preparation_failed');}
@@ -132,11 +138,14 @@ export class Calls{
   try{
    await this.update(c.id,row=>{if(row.state!=='claimed')throw new Error('cancelled');row.state='preparing';});
    const room=await this.rooms.create({callId:c.id,expiresAt:c.expiresAt});await this.update(c.id,row=>{row.roomDeleted=false;});
+   if(!Number.isSafeInteger(room.expiresAt)||room.expiresAt<=Date.now())throw new Error('media_expired');
+   await this.update(c.id,row=>{row.expiresAt=Math.min(row.expiresAt,room.expiresAt);});
    if((await this.store.get<CallRecord>('calls',c.id))?.state!=='preparing')throw new Error('cancelled');
    const handle=this.startVoice(c,b,room);await handle.joined;
    const fresh=await this.store.get<Binding>('bindings',b.id);if(!this.allowed(fresh)||fresh.pairingGeneration!==b.pairingGeneration)throw new Error('revoked');
    const token=await this.setup.token(b.id);const current=await this.store.get<CallRecord>('calls',c.id);if(current?.state!=='preparing')throw new Error('cancelled');
    if(!this.allowed(await this.store.get<Binding>('bindings',b.id)))throw new Error('revoked');
+   if(current.expiresAt<=Date.now())throw new Error('media_expired');
    await this.update(c.id,row=>{row.dialSubmitted=true;});
    const result=await this.setup.control.callback(token,{request_id:c.requestId,binding_id:b.scope!.binding_id,pairing_generation:b.pairingGeneration,livekit_url:room.livekitUrl,participant_token:room.participantToken,remote_participant_identity:room.agentIdentity});
    if(result.call_id){await this.update(c.id,row=>{row.chertCallId=result.call_id;if(row.state==='preparing')row.state='accepted';});this.watch(c.id);}
