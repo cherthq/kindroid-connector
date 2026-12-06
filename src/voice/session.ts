@@ -6,18 +6,18 @@ import { ReadableStream } from 'node:stream/web';
 import type { Logger } from '../log.js';
 import { CallMetrics } from './metrics.js';
 import { PreparedLines, PreparedSpeech, speakPrepared } from './prepared.js';
-import { StreamingSpeech, openaiSpeechTransport, type SpeechTransport } from './tts.js';
+import { StreamingSpeech, type SpeechTransport } from './tts.js';
+import { createSpeechTransport, resolveVoice, type ConnectorVoiceSettings, type ResolvedVoice } from './provider.js';
 import { ENDING_SOON, THINKING_CUES, ThinkingCues } from './speech.js';
 import { answerTurn, nativeMarker, type VoiceReply } from './turn.js';
 import { nativeAudio } from './native.js';
-import { GENDER_VOICES, voiceFor, type CompanionGender } from './voices.js';
 
 /**
  * The voice side of one call, run in this process: the connector's agent joins the call's room with its own token, hears
  * the line's bridge, turns each finished caller turn into text, sends it to Kindroid through `reply`, and speaks the answer.
  *
  * The voice pipeline is LiveKit's `voice.AgentSession` with Silero voice activity detection, OpenAI speech to text, and
- * OpenAI text to speech that plays as it arrives (tts.ts). It has no language model of its own: Kindroid answers. The
+ * ElevenLabs (when configured) or OpenAI text to speech that plays as it arrives. It has no language model of its own: Kindroid answers. The
  * session only runs `llmNode` when it has a model of the `llm.LLM` kind (with none it drops every finished turn), so it
  * gets a stand-in model that is never called, and the agent's `llmNode` does the Kindroid turn instead.
  *
@@ -67,14 +67,8 @@ export interface VoiceRunner {
   start(spec: VoiceCallSpec): VoiceCall;
 }
 
-export interface VoiceSettings {
-  openaiApiKey: string;
+export interface VoiceSettings extends ConnectorVoiceSettings {
   sttModel: string;
-  ttsModel: string;
-  /** The voice when the companion's gender is unknown. */
-  ttsVoice: string;
-  /** Voices by the companion's gender; each one left out uses GENDER_VOICES. */
-  genderVoices?: Partial<Record<CompanionGender, string>>;
   thinkingCueMs: number;
   /** Stream the caller's audio to the transcription service as it is spoken, instead of one request per finished segment. */
   sttStreaming?: boolean;
@@ -117,9 +111,9 @@ export class LiveKitVoice implements VoiceRunner {
 
   constructor(private readonly settings: VoiceSettings, private readonly log: Logger) {
     quietVoiceLogs();
-    this.speech = openaiSpeechTransport({ apiKey: settings.openaiApiKey });
+    this.speech = createSpeechTransport(settings);
     this.lines = new PreparedLines(
-      (voice, text) => new StreamingSpeech({ transport: this.speech, model: settings.ttsModel, voice }).synthesize(text),
+      (choice, text) => { const selected = resolveVoice(settings, choice); return new StreamingSpeech({ transport: this.speech, ...selected }).synthesize(text); },
       { firstFrameMs: LINE_FIRST_FRAME_MS },
     );
   }
@@ -131,16 +125,16 @@ export class LiveKitVoice implements VoiceRunner {
   async close(): Promise<void> { this.lines.close(); await dispose(); }
 
   start(spec: VoiceCallSpec): VoiceCall {
-    const callVoice = this.voiceFor(spec.companionGender, spec.voiceChoice);
+    const callVoice = resolveVoice(this.settings, spec.voiceChoice, spec.companionGender);
     // A cue is due seconds into a turn at the earliest, so lines started now are ready for this call's first turn.
-    this.lines.prepare(callVoice, PREPARED_LINES);
-    const lines: LinesForCall = { couldBe: text => this.lines.couldBe(callVoice, text), play: text => this.lines.play(callVoice, text) };
+    this.lines.prepare(callVoice.id, PREPARED_LINES);
+    const lines: LinesForCall = { couldBe: text => this.lines.couldBe(callVoice.id, text), play: text => this.lines.play(callVoice.id, text) };
     return new LiveKitVoiceCall(spec, this.settings, callVoice, this.speech, lines, this.log);
   }
 
   /** The voice a call with this companion speaks in. */
   voiceFor(gender: string | null | undefined, choice?: string | null): string {
-    return voiceFor(gender, this.settings.ttsVoice, { ...GENDER_VOICES, ...this.settings.genderVoices }, choice);
+    return resolveVoice(this.settings, choice, gender).voice;
   }
 }
 
@@ -232,10 +226,10 @@ class LiveKitVoiceCall implements VoiceCall {
   private readonly nativeKeys = new Set<string>();
 
   constructor(
-    private readonly spec: VoiceCallSpec, private readonly settings: VoiceSettings, ttsVoice: string, transport: SpeechTransport,
+    private readonly spec: VoiceCallSpec, private readonly settings: VoiceSettings, selectedVoice: ResolvedVoice, transport: SpeechTransport,
     private readonly lines: LinesForCall, private readonly log: Logger,
   ) {
-    this.speech = new StreamingSpeech({ transport, model: settings.ttsModel, voice: ttsVoice });
+    this.speech = new StreamingSpeech({ transport, ...selectedVoice });
     // Made while the call is prepared and the bridge connects, so it plays at once on `bridge_ready`.
     this.greetingAudio = new PreparedSpeech(this.speech.synthesize(spec.greeting), { firstFrameMs: GREETING_FIRST_FRAME_MS });
     this.ended = new Promise(resolve => { this.resolveEnded = resolve; });

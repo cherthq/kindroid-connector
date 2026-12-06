@@ -69,6 +69,7 @@ export interface StreamingSpeechOptions {
   transport: SpeechTransport;
   model: string;
   voice: string;
+  provider?: string;
   /** Overrides the read idle limit; tests use a short one. */
   readIdleMs?: number;
 }
@@ -89,7 +90,7 @@ export class StreamingSpeech extends tts.TTS {
   }
 
   override get provider(): string {
-    return 'api.openai.com';
+    return this.options.provider ?? 'api.openai.com';
   }
 
   get voice(): string {
