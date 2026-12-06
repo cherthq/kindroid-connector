@@ -97,6 +97,7 @@ export function createService(config: Config, store: Store, log: Logger) {
   const previews = new Map<string,Promise<{bytes:Uint8Array;contentType:'audio/wav'}>>();
   const app=createApp({
    demoPhoneStatus:async id=>phoneDemo?phoneDemo.status(id):{available:false,verified:false,canCall:false},
+   endDemoPhone:async id=>{if(!phoneDemo)throw new Error('demo_unavailable');return phoneDemo.end(id);},
    startDemoPhone:async id=>{if(!phoneDemo)throw new Error('demo_unavailable');return phoneDemo.begin(id);},
    status:async id=>{const view=await setup.status(id);return {...view,voiceChoice:resolveVoice(voiceSettings,view.voiceChoice).id};},
    startLogin:id=>setup.startLogin(id),pollLogin:id=>setup.pollLogin(id),

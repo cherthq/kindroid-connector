@@ -40,6 +40,9 @@ describe('confidential sponsored-demo control client',()=>{
  it.each([{id:'invalid'}, {status:'unexpected'}, {session_token:'fka_'+'a'.repeat(43)}, {expires_at:'not-a-date'}])('rejects malformed typed session data %j',async bad=>{
   const f=fixture({...session(),...bad});await expect(f.control.startSession(randomUUID())).rejects.toThrow();
  });
+ it('revokes a guest using only its exact session capability in the authorization header',async()=>{
+  const value={...session(),status:'expired',call_ready:false};const f=fixture(value);await f.control.endSession(value.id,value.session_token!);const r=f.request();expect(r.url.pathname).toBe('/api/v1/kindroid/demo/sessions/'+value.id);expect(r.headers.get('authorization')).toBe('Bearer '+value.session_token);expect(r.url.href).not.toContain(value.session_token);expect(f.network.mock.calls[0]?.[1]?.method).toBe('DELETE');
+ });
  it('requires UUID session IDs and a valid expiry in a guest authorization response',async()=>{
   const f=fixture({session_id:'unexpected',expires_at:'2026-12-06T01:30:00Z'});await expect(f.control.authorize(randomUUID(),randomUUID())).rejects.toThrow();
   f.network.mockResolvedValueOnce(data({session_id:randomUUID(),expires_at:'invalid'}));await expect(f.control.authorize(randomUUID(),randomUUID())).rejects.toThrow();

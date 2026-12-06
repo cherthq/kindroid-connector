@@ -28,7 +28,9 @@ One page presents the shared-Kin disclosure, an iMessage button, and a Call Kin
 button. A short-lived browser session receives a random one-use hello phrase;
 the private session capability stays separate from that phrase. Sending the
 phrase to the configured demo line proves the phone through authenticated
-iMessage ingress. A verified return-message receipt completes the phone proof.
+iMessage ingress. A verified return-message receipt completes the phone proof. The hello phrase is
+retained encrypted so polling keeps the instructions visible. An End demo session
+control revokes only the current browser guest and removes its local capability.
 Only then can the session expose an enabled FaceTime Audio link and admit calls
 from that current verified phone identity.
 
@@ -100,7 +102,7 @@ or database checks.
 
 ## Automated implementation evidence
 
-The December 5 runtime check passed 345 tests (70 proof and 273 runtime), with no
+The December 5 runtime check passed 349 tests (70 proof and 273 runtime), with no
 skips, including nine real PostgreSQL checks; type checking, build and syntax
 checks passed. Independent focused cases cover delayed cancellation, admission
 during shutdown, message/call replay conflicts, foreign enrollment scope, guest

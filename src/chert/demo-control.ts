@@ -20,6 +20,7 @@ export class DemoControl extends ChertControl {
  async identity(){return z.object({project:z.object({id:uuid,name:z.string().nullable()}),line_id:uuid,session_mode:z.literal('byor')}).parse(await this.request('GET','/api/v1/cli/whoami',{}));}
  async startSession(key:string):Promise<DemoSession>{return sessionSchema.parse(await this.api('POST','/api/v1/kindroid/demo/sessions',{session_key:uuid.parse(key)}));}
  async session(id:string,token:string):Promise<DemoSession>{return sessionSchema.parse(await this.api('GET',`/api/v1/kindroid/demo/sessions/${uuid.parse(id)}`,undefined,token));}
+ async endSession(id:string,token:string):Promise<DemoSession>{return sessionSchema.parse(await this.api('DELETE',`/api/v1/kindroid/demo/sessions/${uuid.parse(id)}`,undefined,token));}
  async authorize(callId:string,bindingId:string):Promise<{expiresAt:number}>{
   const data=z.object({session_id:uuid,expires_at:z.string().datetime({offset:true})}).parse(await this.request('POST','/api/v1/kindroid/demo/authorize',{body:{call_id:uuid.parse(callId),binding_id:uuid.parse(bindingId)}}));
   return {expiresAt:Date.parse(data.expires_at)};

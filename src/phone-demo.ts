@@ -13,7 +13,7 @@ import type {ConversationTransport} from './kindroid/demo-bridge.js';
 import {Calls} from './calls.js';
 import {Messages} from './messages.js';
 
-interface PhoneSession extends RecordValue {id:string;key:string;createdAt:number;expiresAt:number;remoteId?:string;credential?:string;}
+interface PhoneSession extends RecordValue {id:string;key:string;createdAt:number;expiresAt:number;remoteId?:string;credential?:string;phrase?:string;}
 interface PhoneDemoOptions {bindingId:string;control:DemoControl;store:Store;seal:Sealer;log:Logger;rooms:MediaRooms;voice:VoiceRunner;turns:ConversationTransport;relayOrigin:string;}
 const usableLine=(line:string)=>/^\+[1-9]\d{7,14}$/.test(line)||/^[a-z\d.!#$%*+/=?^_`{|}~-]+@[a-z\d.-]+\.[a-z]{2,}$/i.test(line);
 /** One owner-sponsored line; browser sessions carry no Chert account or project grant. */
@@ -53,6 +53,7 @@ export class PhoneDemo {
  }
  async tick(){if(!this.running)return;await this.calls?.retryCleanup();await this.messages?.tick();}
  async stop(){this.running=false;this.holder?.stop();await this.messages?.stop();await this.calls?.stop();}
+ private withPhrase(row:PhoneSession,remote:DemoSession):DemoSession {return remote.status==='pending'&&row.phrase?{...remote,phrase:this.o.seal.open(row.phrase,fieldAad(row.id,'demoPhrase'))}:remote;}
  private async view(remote?:DemoSession):Promise<DemoPhoneView>{
   if(remote&&(!this.line||remote.receiving_number!==this.line))throw new Error('demo_line_conflict');
   const b=await this.binding();const available=this.running&&b.status==='ready';const kinReady=!b.activeCallId&&!b.kindroidBlockedTurnId;const verified=remote?.status==='verified'&&Date.parse(remote.expires_at)>Date.now();
@@ -66,17 +67,22 @@ export class PhoneDemo {
   const row=await this.o.store.get<PhoneSession>('setups',`phone:${browserId}`);
   if(!row?.remoteId||!row.credential)return this.view();
   if(row.expiresAt<=Date.now())return {...await this.view(),notice:'This phone session ended. Get a new hello code.'};
-  const remote=await this.o.control.session(row.remoteId,this.o.seal.open(row.credential,fieldAad(row.id,'demoCredential')));if(remote.id!==row.remoteId)throw new Error('demo_session_conflict');return this.view(remote);
+  const remote=await this.o.control.session(row.remoteId,this.o.seal.open(row.credential,fieldAad(row.id,'demoCredential')));if(remote.id!==row.remoteId)throw new Error('demo_session_conflict');return this.view(this.withPhrase(row,remote));
  }
+ async end(browserId:string):Promise<DemoPhoneView>{return this.serial.run(browserId,async()=>{
+  const id=`phone:${browserId}`;const row=await this.o.store.get<PhoneSession>('setups',id);
+  if(row?.remoteId&&row.credential){const remote=await this.o.control.endSession(row.remoteId,this.o.seal.open(row.credential,fieldAad(id,'demoCredential')));if(remote.id!==row.remoteId||!['expired','revoked'].includes(remote.status))throw new Error('demo_session_conflict');row.expiresAt=Date.now();delete row.credential;delete row.phrase;await this.o.store.put('setups',row);}
+  return {...await this.view(),notice:'Demo session ended. Your phone is disconnected from this demo.'};
+ });}
  async begin(browserId:string):Promise<DemoPhoneView>{return this.serial.run(browserId,async()=>{
   if(!this.running)throw new Error('demo_unavailable');
   const now=Date.now();this.starts=this.starts.filter(t=>t>now-60_000);if(this.starts.length>=30)throw new Error('demo_rate_limited');this.starts.push(now);
   const {store,seal,control}=this.o;const id=`phone:${browserId}`;let row=await store.get<PhoneSession>('setups',id);
-  if(row?.remoteId&&row.credential&&row.expiresAt>now){const remote=await control.session(row.remoteId,seal.open(row.credential,fieldAad(id,'demoCredential')));if(remote.id!==row.remoteId)throw new Error('demo_session_conflict');if(['pending','verified'].includes(remote.status))return this.view(remote);}
+  if(row?.remoteId&&row.credential&&row.expiresAt>now){const remote=await control.session(row.remoteId,seal.open(row.credential,fieldAad(id,'demoCredential')));if(remote.id!==row.remoteId)throw new Error('demo_session_conflict');if(['pending','verified'].includes(remote.status))return this.view(this.withPhrase(row,remote));}
   if(!row||row.expiresAt<=now||row.remoteId){row={id,key:randomUUID(),createdAt:now,expiresAt:now+30*60_000};await store.put('setups',row);}
   // Retain the same key across ambiguous POST failures; no duplicate guest allocation.
   const remote=await control.startSession(row.key);if(!remote.session_token)throw new Error('demo_session_invalid');
-  row.remoteId=remote.id;row.credential=seal.seal(remote.session_token,fieldAad(id,'demoCredential'));row.expiresAt=Math.min(Date.parse(remote.expires_at),now+30*60_000);await store.put('setups',row);
+  row.remoteId=remote.id;if(remote.phrase)row.phrase=seal.seal(remote.phrase,fieldAad(id,'demoPhrase'));row.credential=seal.seal(remote.session_token,fieldAad(id,'demoCredential'));row.expiresAt=Math.min(Date.parse(remote.expires_at),now+30*60_000);await store.put('setups',row);
   return this.view(remote);
  });}
 }

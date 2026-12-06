@@ -42,6 +42,7 @@ export interface DemoPhoneView {available:boolean;verified:boolean;canCall:boole
 export interface WebServices {
   demoPhoneStatus?(sessionId:string):Promise<DemoPhoneView>;
   startDemoPhone?(sessionId:string):Promise<DemoPhoneView>;
+  endDemoPhone?(sessionId:string):Promise<DemoPhoneView>;
   status(sessionId?: string): Promise<WebView>;
   startLogin(sessionId: string): Promise<void>;
   pollLogin(sessionId: string): Promise<void>;
@@ -167,6 +168,7 @@ export function createApp(services: WebServices, config: WebConfig, appRoutes?: 
     await next();
   });
   app.post('/demo/phone/start',async c=>{if(!services.startDemoPhone)return c.json({error:'The demo phone line is unavailable.'},503);const input:unknown=await c.req.json();if(!validKeys(input,[])||Object.keys(input).length)return c.json({error:'Invalid request.'},400);return c.json(await services.startDemoPhone(c.get('sessionId')));});
+  app.post('/demo/phone/end',async c=>{if(!services.endDemoPhone)return c.json({error:'The demo phone line is unavailable.'},503);const input:unknown=await c.req.json();if(!validKeys(input,[])||Object.keys(input).length)return c.json({error:'Invalid request.'},400);return c.json(await services.endDemoPhone(c.get('sessionId')));});
   app.post('/setup/start', async (c) => { await services.startLogin(c.get('sessionId')); return c.json({ ok: true }); });
   app.post('/setup/poll', async (c) => { await services.pollLogin(c.get('sessionId')); return c.json({ ok: true }); });
   app.post('/setup/kin', async (c) => {

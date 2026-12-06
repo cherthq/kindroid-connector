@@ -27,7 +27,8 @@ async function fixture(){
     lines:vi.fn(async()=>[{id:lineId,phone_number:line,supports_audio:true,assignment_generation:1}]),
     connectors:vi.fn(async():Promise<Array<{scope:typeof scope;state:string}>>=>[]),
     enroll:vi.fn(async()=>({scope,credentials:{connection:'synthetic-connection',recovery:'synthetic-recovery'}})),
-    activate:vi.fn(async()=>{}),startSession:vi.fn(async(_key:string)=>({...remote})),session:vi.fn(async(_id:string,_token:string)=>({...remote,session_token:undefined})),
+    activate:vi.fn(async()=>{}),startSession:vi.fn(async(_key:string)=>({...remote})),session:vi.fn(async(_id:string,_token:string)=>({...remote,session_token:undefined,phrase:undefined})),
+    endSession:vi.fn(async()=>({...remote,status:'expired' as const,call_ready:false})),
     authorize:vi.fn(async()=>({expiresAt:Date.now()+60_000})),cleanupCall:vi.fn(async()=>({terminal:true})),
   };
   const rooms={create:vi.fn(),delete:vi.fn()},voice={start:vi.fn()},turns={stream:vi.fn(),streamMessage:vi.fn(),messageResult:vi.fn(),cancelCall:vi.fn()};
@@ -41,6 +42,18 @@ describe('independent sponsored phone demo review',()=>{
     expect(JSON.stringify(view)).not.toContain(f.remote.session_token);expect(JSON.stringify(await f.store.list('setups'))).not.toContain(f.remote.session_token);
     expect((await f.store.get<Binding>('bindings',f.bindingId))?.grant).toBeUndefined();
     expect((await f.store.get<Binding>('bindings',f.bindingId))?.pairing).toBeUndefined();
+  });
+  it('retains the sealed hello phrase when the real status contract omits it',async()=>{
+    const f=await fixture();await f.phone.start();await f.phone.begin(f.browserId);
+    expect((await f.phone.status(f.browserId)).phrase).toBe(f.remote.phrase);
+    expect((await f.phone.begin(f.browserId)).phrase).toBe(f.remote.phrase);
+    expect(JSON.stringify(await f.store.list('setups'))).not.toContain(f.remote.phrase);
+  });
+  it('ends only the current browser guest and erases its local capability',async()=>{
+    const f=await fixture();await f.phone.start();await f.phone.begin(f.browserId);
+    await f.phone.end(randomUUID());expect(f.control.endSession).not.toHaveBeenCalled();
+    const ended=await f.phone.end(f.browserId);expect(ended).toMatchObject({verified:false,canCall:false});
+    expect(f.control.endSession).toHaveBeenCalledOnce();expect((await f.store.get<any>('setups',`phone:${f.browserId}`)).credential).toBeUndefined();
   });
   it('preserves the original session request key after an ambiguous allocation response',async()=>{
     const f=await fixture();await f.phone.start();f.control.startSession.mockRejectedValueOnce(new Error('lost_response'));
