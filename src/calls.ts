@@ -11,7 +11,7 @@ import type {Logger} from './log.js';
 import {identities,type MediaRooms,type PreparedRoom} from './media/rooms.js';
 import type {VoiceRunner,VoiceCall} from './voice/session.js';
 import type {ConversationTransport} from './kindroid/demo-bridge.js';
-export interface CallsConfig{enabled:boolean;pilotProjects:ReadonlySet<string>;outboundEnabled:boolean;maxSeconds:number;observeGraceMs?:number;demo?:{bindingId:string;authorize:(binding:Binding,incoming:Incoming)=>Promise<{expiresAt:number}>;authorizeActive:(binding:Binding,callId:string)=>Promise<{expiresAt:number}>};}
+export interface CallsConfig{enabled:boolean;pilotProjects:ReadonlySet<string>;outboundEnabled:boolean;maxSeconds:number|null;observeGraceMs?:number;demo?:{bindingId:string;authorize:(binding:Binding,incoming:Incoming)=>Promise<{expiresAt:number}>;authorizeActive:(binding:Binding,callId:string)=>Promise<{expiresAt:number}>};}
 const transient=(e:unknown)=>e instanceof ChertError&&['network','server','rate_limited'].includes(e.kind);
 export class Calls{
  private offers=new Serial();private updates=new Serial();private handles=new Map<string,VoiceCall>();
@@ -34,12 +34,16 @@ export class Calls{
    if(b.kind==='shared-demo'||!b.pairing?.appInstanceId||!b.pairing.webhook)throw new Error('forbidden');
    if(f&&(!sameScope(b.scope,f,false)||f.media.video||f.from?.type!=='phone_number'||this.seal.open(b.phone,fieldAad(b.id,'phone'))!==f.from.value))throw new Error('forbidden');
   }
-  const token=await this.setup.token(b.id);const [lines,allowance]=await Promise.all([this.setup.control.lines(token,b.projectId),this.setup.control.allowance(token,b.projectId)]);
+  const token=await this.setup.token(b.id);const [lines,allowance]=await Promise.all([this.setup.control.lines(token,b.projectId),this.config.demo?Promise.resolve(undefined):this.setup.control.allowance(token,b.projectId)]);
   const line=lines.find(l=>l.id===b.lineId);if(!line||!line.supports_audio||(line.current_call_id&&line.current_call_id!==f?.call_id)||(line.status!=='available'&&line.current_call_id!==f?.call_id))throw new Error('line_unavailable');
   const minutes=allowance?.minutes_left??allowance?.trial_minutes_left;
-  if(!allowance||(allowance.shared!==false&&(typeof minutes!=='number'||minutes<=0)))throw new Error('allowance_exhausted');
-  const seconds=Math.min(this.config.maxSeconds,typeof minutes==='number'?Math.floor(minutes*60):this.config.maxSeconds,...(guestExpiry===undefined?[]:[120,Math.max(0,Math.floor((guestExpiry-Date.now())/1000))]));
-  if(seconds<=0)throw new Error('forbidden');return {b,seconds,guestExpiry};
+  if(!this.config.demo&&(!allowance||(allowance.shared!==false&&(typeof minutes!=='number'||minutes<=0))))throw new Error('allowance_exhausted');
+  // A demo has no extra connector duration cap: its finite authorized lease
+  // and funded allowance still bound every room, token and call.
+  const guestSeconds=guestExpiry===undefined?undefined:Math.max(0,Math.floor((guestExpiry-Date.now())/1000));
+  const maxSeconds=this.config.maxSeconds??guestSeconds??0;
+  const seconds=Math.min(maxSeconds,!this.config.demo&&typeof minutes==='number'?Math.floor(minutes*60):maxSeconds,...(guestSeconds===undefined?[]:[guestSeconds]));
+  if(!Number.isSafeInteger(seconds)||seconds<=0)throw new Error('forbidden');return {b,seconds,guestExpiry};
  }
  async incoming(bindingId:string,f:Incoming):Promise<Decision>{return this.offers.run(f.call_id,()=>this.offer(bindingId,f));}
  private async offer(bindingId:string,f:Incoming):Promise<Decision>{
@@ -63,7 +67,7 @@ export class Calls{
  private startVoice(c:CallRecord,b:Binding,room:PreparedRoom){
   const handle=this.voice.start({callId:c.id,livekitUrl:room.livekitUrl,agentToken:room.agentToken,bridgeIdentity:room.bridgeIdentity,
    voiceChoice:b.voiceChoice,
-   greeting:`Your Chert audio connection is ready. You can speak to ${safeName(b.kinName)}.${this.config.demo?' This is a shared demo conversation. Please do not share private information.':''}`,
+   greeting:'',
    reply:(text,signal)=>this.turns.stream(b.id,c.id,text,b.voice,signal)});
   this.handles.set(c.id,handle);void handle.ended.then(reason=>this.end(c.id,reason)).catch(()=>this.log.error('call_cleanup_failed',{call_id:c.id}));return handle;
  }
@@ -112,7 +116,7 @@ export class Calls{
    }
    let readiness:CallReadiness='waiting';
    try{const token=await this.setup.token(b.id);
-    if(Date.now()-allowanceAt>5000){const allowance=await this.setup.control.allowance(token,b.projectId);allowanceAt=Date.now();const minutes=allowance?.minutes_left??allowance?.trial_minutes_left;if(!allowance||(allowance.shared!==false&&(typeof minutes!=='number'||minutes<=0))){await this.end(id,'allowance_exhausted');return;}}
+    if(!this.config.demo&&Date.now()-allowanceAt>5000){const allowance=await this.setup.control.allowance(token,b.projectId);allowanceAt=Date.now();const minutes=allowance?.minutes_left??allowance?.trial_minutes_left;if(!allowance||(allowance.shared!==false&&(typeof minutes!=='number'||minutes<=0))){await this.end(id,'allowance_exhausted');return;}}
     const remote=typeof c.chertCallId==='string'?c.chertCallId:c.id;
     readiness=await this.setup.control.callReadiness(token,b.projectId,b.lineId,remote);polled=Date.now();
    }catch(e){if(!transient(e)||Date.now()-polled>(this.config.observeGraceMs??10_000))throw e;}
@@ -193,5 +197,4 @@ export class Calls{
  async recover(){for(const c of await this.store.openCalls<CallRecord>()){if(!await this.ownsCall(c))continue;await this.update(c.id,row=>{row.preparing=false;});await this.end(c.id,'process_restart');}}
  async stop(){this.stopped=true;for(const c of await this.store.openCalls<CallRecord>())if(await this.ownsCall(c))await this.end(c.id,'shutdown');}
 }
-const safeName=(name:string|undefined)=>(name??'your Kin').replace(/[^\p{L}\p{N} '.-]/gu,'').slice(0,40)||'your Kin';
 function within<T>(work:Promise<T>,ms:number):Promise<T>{let timer:ReturnType<typeof setTimeout>;return Promise.race([work,new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new Error('deadline')),Math.max(1,ms));})]).finally(()=>clearTimeout(timer));}

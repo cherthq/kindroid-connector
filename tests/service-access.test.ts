@@ -27,6 +27,14 @@ describe('public setup and supervised call runtime',()=>{
   const config=readConfig({...env,...(flag?{VOICE_STT_STREAMING:flag}:{})});const service=createService(config,new MemoryStore(),silentLogger);services.push(service);
   expect(mocks.voiceSettings).toHaveBeenCalledWith(expect.objectContaining({sttStreaming:flag==='true',sttModel:'gpt-4o-mini-transcribe'}));
  });
+ it.each([[undefined,undefined,1200,350],['900','100',900,100],['1200','0',1200,0]])('passes endpoint %s and settle %s into the actual voice service', (endpoint,settle,expectedEndpoint,expectedSettle)=>{
+  const config=readConfig({...env,...(endpoint!==undefined?{VOICE_ENDPOINT_DELAY_MS:String(endpoint)}:{}),...(settle!==undefined?{VOICE_TURN_SETTLE_MS:String(settle)}:{})});
+  const service=createService(config,new MemoryStore(),silentLogger);services.push(service);
+  expect(mocks.voiceSettings).toHaveBeenCalledWith(expect.objectContaining({endpointDelayMs:expectedEndpoint,turnSettleMs:expectedSettle}));
+ });
+ it.each([['VOICE_ENDPOINT_DELAY_MS','0'],['VOICE_ENDPOINT_DELAY_MS','549'],['VOICE_ENDPOINT_DELAY_MS','3001'],['VOICE_ENDPOINT_DELAY_MS','900.5'],['VOICE_TURN_SETTLE_MS','-1'],['VOICE_TURN_SETTLE_MS','1001'],['VOICE_TURN_SETTLE_MS','NaN']])('rejects unsafe timing %s=%s',(key,value)=>{
+  expect(()=>readConfig({...env,[key]:value})).toThrow(key);
+ });
  it.each(['yes','1','TRUE'])('rejects ambiguous realtime STT flag %s',value=>{expect(()=>readConfig({...env,VOICE_STT_STREAMING:value})).toThrow('VOICE_STT_STREAMING');});
  it('defaults all runtime flags off and rejects ambiguous setup flag values',()=>{
   expect(readConfig(env)).toMatchObject({SETUP_ENABLED:'false',CALLS_ENABLED:'false',OUTBOUND_ENABLED:'false',PILOT_PROJECT_IDS:''});

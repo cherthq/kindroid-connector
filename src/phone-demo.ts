@@ -43,7 +43,7 @@ export class PhoneDemo {
   if(!connectors.some(c=>c.state==='active'&&c.scope.binding_id===b.scope!.binding_id))await control.activate('',b.projectId,b.scope.binding_id,null,line.assignment_generation);
   b=await store.mutate<Binding>('bindings',bindingId,current=>({...current,status:'ready',messagingEnabled:true,updatedAt:Date.now()}));
   const facade={control,token:async(id:string)=>{if(id!==bindingId)throw new Error('demo_binding_conflict');return '';},cleanupCall:async(id:string,call:string)=>{if(id!==bindingId)throw new Error('demo_binding_conflict');const current=await this.binding();return control.cleanupCall('',current.projectId,current.lineId,call);}};
-  this.calls=new Calls(store,facade,seal,this.o.rooms,this.o.voice,this.o.turns,{enabled:true,pilotProjects:new Set([b.projectId]),outboundEnabled:false,maxSeconds:120,demo:{bindingId,authorize:async(current,frame)=>control.authorize(frame.call_id,current.scope!.binding_id),authorizeActive:async(current,callId)=>control.authorize(callId,current.scope!.binding_id)}},log);
+  this.calls=new Calls(store,facade,seal,this.o.rooms,this.o.voice,this.o.turns,{enabled:true,pilotProjects:new Set([b.projectId]),outboundEnabled:false,maxSeconds:null,demo:{bindingId,authorize:async(current,frame)=>control.authorize(frame.call_id,current.scope!.binding_id),authorizeActive:async(current,callId)=>control.authorize(callId,current.scope!.binding_id)}},log);
   this.messages=new Messages(store,seal,facade,this.o.turns,log,bindingId);
   await this.calls.recover();
   this.holder=new RelayConnection({origin:this.o.relayOrigin,credential:seal.open(b.connection!,fieldAad(bindingId,'connection')),scope:b.scope!,handler:this.calls.handler(bindingId),log,bindingId});

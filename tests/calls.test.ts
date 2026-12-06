@@ -141,13 +141,25 @@ describe('separate shared-demo call admission',()=>{
   const f=await guestFixture();expect((await f.calls.incoming(f.binding.id,f.incoming)).action).toBe('accept');
   expect(f.authorize).toHaveBeenCalledTimes(2);expect(f.authorize.mock.calls[0]![1]).toEqual(f.incoming);
   const row=await f.record(f.incoming.call_id);expect(row!.expiresAt).toBeLessThanOrEqual(f.expiresAt);
-  expect(f.control.lines).toHaveBeenCalledOnce();expect(f.control.allowance).toHaveBeenCalled();expect(f.voice.start).toHaveBeenCalledOnce();
+  expect(f.control.lines).toHaveBeenCalledOnce();expect(f.control.allowance).not.toHaveBeenCalled();expect(f.voice.start).toHaveBeenCalledOnce();
   expect((await f.store.get<Binding>('bindings',f.binding.id))?.pairing).toBeUndefined();
  });
- it('caps demo calls at 120 seconds even with a longer guest session and allowance',async()=>{
-  const f=await guestFixture();f.authorize.mockResolvedValue({expiresAt:Date.now()+600_000});const before=Date.now();
-  expect((await f.calls.incoming(f.binding.id,f.incoming)).action).toBe('accept');
-  expect((await f.record(f.incoming.call_id))!.expiresAt).toBeLessThanOrEqual(before+120_100);
+ it.each([
+  {minutes:10,guestMs:600_000,resourceMs:300_000,expected:300_000},
+  {minutes:3,guestMs:600_000,resourceMs:180_000,expected:180_000},
+  {minutes:10,guestMs:150_000,resourceMs:300_000,expected:150_000},
+ ])('allows longer demo calls within funding and authorized leases: $expected ms',async({minutes,guestMs,resourceMs,expected})=>{
+  const now=Date.now();const wall=vi.spyOn(Date,'now').mockReturnValue(now);
+  try{const f=await guestFixture();f.config.maxSeconds=null;f.authorize.mockResolvedValue({expiresAt:now+guestMs});f.authorizeActive.mockResolvedValue({expiresAt:now+guestMs});f.control.allowance.mockResolvedValue({shared:true,minutes_left:minutes});f.incoming.resource_expires_at=now+resourceMs;
+   const decision=await f.calls.incoming(f.binding.id,f.incoming);expect(decision.action).toBe('accept');if(decision.action!=='accept')throw new Error('declined');
+   expect(decision.session_expires_at).toBeGreaterThan(now+120_000);expect(decision.session_expires_at).toBeLessThanOrEqual(now+expected);expect(decision.session_expires_at).toBeGreaterThan(now+expected-1000);
+   expect((await f.record(f.incoming.call_id))!.expiresAt).toBeLessThanOrEqual(now+expected);expect(f.voice.start.mock.calls[0]![0].greeting).toBe('');
+  }finally{wall.mockRestore();}
+ });
+ it('keeps a demo call alive against its owned funding reservation even when display allowance is zero',async()=>{
+  const f=await guestFixture();f.config.maxSeconds=null;f.authorize.mockResolvedValue({expiresAt:Date.now()+300_000});f.authorizeActive.mockResolvedValue({expiresAt:Date.now()+300_000});f.incoming.resource_expires_at=Date.now()+300_000;f.control.allowance.mockResolvedValue({shared:true,minutes_left:0});
+  expect((await f.calls.incoming(f.binding.id,f.incoming)).action).toBe('accept');await until(()=>f.authorizeActive.mock.calls.length>0);await new Promise(r=>setImmediate(r));
+  expect(f.control.allowance).not.toHaveBeenCalled();expect((await f.record(f.incoming.call_id))!.terminal).toBe(false);
  });
  it.each([
   {skew:0,guestMs:3000,targetMs:90_000},
@@ -208,7 +220,7 @@ describe('separate shared-demo call admission',()=>{
    const f=await guestFixture();f.control.callReadiness.mockResolvedValue('ready');
    expect((await f.calls.incoming(f.binding.id,f.incoming)).action).toBe('accept');
    await until(async()=>(await f.record(f.incoming.call_id))?.state==='active');
-   expect(f.authorizeActive).toHaveBeenCalledOnce();expect(f.voice.start.mock.calls[0]![0].greeting).toContain('shared demo conversation');
+   expect(f.authorizeActive).toHaveBeenCalledOnce();expect(f.voice.start.mock.calls[0]![0].greeting).toBe('');
    f.authorizeActive.mockRejectedValue(new Error('revoked'));await vi.advanceTimersByTimeAsync(5001);
    await until(async()=>!!(await f.record(f.incoming.call_id))?.terminal);
    expect((await f.record(f.incoming.call_id))?.reason).toBe('guest_revoked');expect(f.setup.cleanupCall).toHaveBeenCalledOnce();expect(f.rooms.delete).toHaveBeenCalledOnce();

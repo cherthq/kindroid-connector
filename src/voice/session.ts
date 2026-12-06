@@ -5,10 +5,9 @@ import { dispose, Room, RoomEvent, type AudioFrame, type RemoteParticipant } fro
 import { ReadableStream } from 'node:stream/web';
 import type { Logger } from '../log.js';
 import { CallMetrics } from './metrics.js';
-import { PreparedLines, PreparedSpeech, speakPrepared } from './prepared.js';
+import { PreparedSpeech, speakPrepared } from './prepared.js';
 import { StreamingSpeech, type SpeechTransport } from './tts.js';
 import { createSpeechTransport, resolveVoice, type ConnectorVoiceSettings, type ResolvedVoice } from './provider.js';
-import { ENDING_SOON, THINKING_CUES, ThinkingCues } from './speech.js';
 import { answerTurn, nativeMarker, type VoiceReply } from './turn.js';
 import { nativeAudio } from './native.js';
 
@@ -21,8 +20,7 @@ import { nativeAudio } from './native.js';
  * session only runs `llmNode` when it has a model of the `llm.LLM` kind (with none it drops every finished turn), so it
  * gets a stand-in model that is never called, and the agent's `llmNode` does the Kindroid turn instead.
  *
- * What the line says in its own words is made ahead (prepared.ts): the greeting while the call is prepared, and the
- * thinking cues and the warning before the end once per voice, so they play from memory when they are due.
+ * Production calls speak only Kindroid replies. An explicit diagnostic greeting remains available to isolated audio tests.
  */
 
 export interface VoiceCallSpec {
@@ -33,7 +31,7 @@ export interface VoiceCallSpec {
   agentToken: string;
   /** The line bridge's identity in the room: its audio is the caller, and its leaving ends the call. */
   bridgeIdentity: string;
-  /** Said once on `greet()`. Its audio is made at once, so it is ready by then. */
+  /** Optional diagnostic-only greeting. Production passes an empty string and allocates no greeting audio. */
   greeting: string;
   /** The companion's gender from its Kindroid profile, when known: the call speaks in a voice that suits it. */
   companionGender?: string | null;
@@ -48,10 +46,7 @@ export interface VoiceCall {
   readonly ended: Promise<string>;
   /** Speaks the greeting once, as soon as the session can. */
   greet(): void;
-  /**
-   * Speaks a short connector line once per call, at the next quiet moment: never over the caller or over an answer.
-   * It never goes to Kindroid.
-   */
+  /** Compatibility hook: notices are silent; call status is shown in the UI. */
   notice(line: string): void;
   /** True once the bridge has been in the room. */
   bridgeSeen(): boolean;
@@ -72,6 +67,8 @@ export interface VoiceSettings extends ConnectorVoiceSettings {
   thinkingCueMs: number;
   /** Stream the caller's audio to the transcription service as it is spoken, instead of one request per finished segment. */
   sttStreaming?: boolean;
+  endpointDelayMs?: number;
+  turnSettleMs?: number;
 }
 
 /** Stream transcription audio while retaining the same local speech boundary.
@@ -83,10 +80,13 @@ export function createCallStt(settings:Pick<VoiceSettings,'openaiApiKey'|'sttMod
     ...(streaming?{turnDetection:null,vad}:{})});
 }
 
-/** The connector's own fixed lines, made once per voice and played from memory. */
-const PREPARED_LINES: readonly string[] = [...THINKING_CUES, ENDING_SOON];
-/** A fixed line whose audio has not started arriving by then is made again on a later call. */
-const LINE_FIRST_FRAME_MS = 10_000;
+/** Endpointing measures from the last detected speech, including VAD's silence window.
+ * Keep interruption handling and preemptive generation unchanged while tuning the silence budget.
+ */
+export function callTurnHandling(settings:Pick<VoiceSettings,'endpointDelayMs'>) {
+  return {turnDetection:'vad' as const,endpointing:{minDelay:settings.endpointDelayMs??1200,maxDelay:3000},
+    interruption:{enabled:true,mode:'vad' as const},preemptiveGeneration:{enabled:false}};
+}
 
 /** What a call's text to speech node asks of the prepared lines. */
 interface LinesForCall {
@@ -116,28 +116,21 @@ export function quietVoiceLogs(): void {
 export class LiveKitVoice implements VoiceRunner {
   /** One pool of speech connections for every call of the process. */
   private readonly speech: SpeechTransport;
-  private readonly lines: PreparedLines;
 
   constructor(private readonly settings: VoiceSettings, private readonly log: Logger) {
     quietVoiceLogs();
     this.speech = createSpeechTransport(settings);
-    this.lines = new PreparedLines(
-      (choice, text) => { const selected = resolveVoice(settings, choice); return new StreamingSpeech({ transport: this.speech, ...selected }).synthesize(text); },
-      { firstFrameMs: LINE_FIRST_FRAME_MS },
-    );
   }
 
   async prewarm(): Promise<void> {
     await loadVad();
   }
 
-  async close(): Promise<void> { this.lines.close(); await dispose(); }
+  async close(): Promise<void> { await dispose(); }
 
   start(spec: VoiceCallSpec): VoiceCall {
     const callVoice = resolveVoice(this.settings, spec.voiceChoice, spec.companionGender);
-    // A cue is due seconds into a turn at the earliest, so lines started now are ready for this call's first turn.
-    this.lines.prepare(callVoice.id, PREPARED_LINES);
-    const lines: LinesForCall = { couldBe: text => this.lines.couldBe(callVoice.id, text), play: text => this.lines.play(callVoice.id, text) };
+    const lines: LinesForCall = { couldBe: () => false, play: () => undefined };
     return new LiveKitVoiceCall(spec, this.settings, callVoice, this.speech, lines, this.log);
   }
 
@@ -222,15 +215,12 @@ class LiveKitVoiceCall implements VoiceCall {
   private speechEndedAt: number | undefined;
   private turnEndedAt: number | undefined;
   private replyReady=false;
+  private pendingTurn: AbortController | undefined;
   private greetAskedAt: number | undefined;
   private greeted = false;
-  private noticed = false;
-  private pendingNotice: string | undefined;
   private userState: voice.UserState = 'listening';
-  private agentState: voice.AgentState = 'initializing';
   private readonly speech: StreamingSpeech;
-  private readonly greetingAudio: PreparedSpeech;
-  private readonly cues = new ThinkingCues();
+  private readonly greetingAudio: PreparedSpeech | undefined;
   private readonly nativeClips = new Map<string, Buffer>();
   private readonly nativeKeys = new Set<string>();
 
@@ -240,7 +230,7 @@ class LiveKitVoiceCall implements VoiceCall {
   ) {
     this.speech = new StreamingSpeech({ transport, ...selectedVoice });
     // Made while the call is prepared and the bridge connects, so it plays at once on `bridge_ready`.
-    this.greetingAudio = new PreparedSpeech(this.speech.synthesize(spec.greeting), { firstFrameMs: GREETING_FIRST_FRAME_MS });
+    if (spec.greeting.trim()) this.greetingAudio = new PreparedSpeech(this.speech.synthesize(spec.greeting), { firstFrameMs: GREETING_FIRST_FRAME_MS });
     this.ended = new Promise(resolve => { this.resolveEnded = resolve; });
     this.joined = this.join();
     this.joined.then(
@@ -253,17 +243,13 @@ class LiveKitVoiceCall implements VoiceCall {
   }
 
   greet(): void {
-    if (this.greetAskedAt !== undefined || this.finished) return;
+    if (!this.greetingAudio || this.greetAskedAt !== undefined || this.finished) return;
     this.greetAskedAt = Date.now();
     if (this.live) this.sayGreeting();
   }
 
-  notice(line: string): void {
-    if (this.noticed || this.finished) return;
-    this.noticed = true;
-    this.pendingNotice = line;
-    this.sayNoticeWhenQuiet();
-  }
+  /** Status and limits belong in the UI; the voice must contain only Kindroid's words. */
+  notice(_line: string): void {}
 
   bridgeSeen(): boolean {
     return this.bridgePresent;
@@ -276,8 +262,10 @@ class LiveKitVoiceCall implements VoiceCall {
   end(reason: string): Promise<void> {
     if (this.closing) return this.closing;
     this.finished = true;
+    this.pendingTurn?.abort();
+    this.pendingTurn = undefined;
     this.resolveEnded(reason);
-    this.greetingAudio.close();
+    this.greetingAudio?.close();
     this.nativeClips.clear();
     this.closing = (async () => {
       const session = this.session;
@@ -312,17 +300,7 @@ class LiveKitVoiceCall implements VoiceCall {
       stt: createCallStt(this.settings,vad),
       tts: this.speech,
       llm: new KindroidTurnModel(),
-      turnHandling: {
-        // Voice activity alone decides a turn: no cloud turn detector. The wait after speech is longer than usual
-        // because each turn is one Kindroid message. Measured: a 610 ms pause between two sentences split them at 900 ms,
-        // because the restart of speech is noticed only after its own detection delay. Kindroid takes seconds to answer,
-        // so the extra wait costs little.
-        turnDetection: 'vad',
-        endpointing: { minDelay: 1200, maxDelay: 3000 },
-        interruption: { enabled: true, mode: 'vad' },
-        // A guess sent before the turn is final would reach Kindroid as a real message.
-        preemptiveGeneration: { enabled: false },
-      },
+      turnHandling: callTurnHandling(this.settings),
       userAwayTimeout: null,
     });
     this.watch(session);
@@ -346,20 +324,25 @@ class LiveKitVoiceCall implements VoiceCall {
     }
     this.live = true;
     if (this.greetAskedAt !== undefined) this.sayGreeting();
-    this.sayNoticeWhenQuiet();
   }
 
   private turn(text: string, markSent: () => void): ReadableStream<string | typeof FlushSentinel> {
+    // A restart during the short settle window must not send a partial real Kindroid message.
+    // Once dispatched, normal interruption/draining rules own the reply instead.
+    this.pendingTurn?.abort();
+    const pending = new AbortController();
+    this.pendingTurn = pending;
+    if (this.finished || this.userState === 'speaking') pending.abort();
     this.replyReady=false;
     this.turnEndedAt = this.speechEndedAt ?? Date.now();
     return answerTurn(text, {
       reply: this.spec.reply, flush: FlushSentinel, native: bytes=>{this.nativeClips.clear();const marker=nativeMarker();this.nativeKeys.add(marker);this.nativeClips.set(marker,bytes);return marker;},
-      metrics: this.stats, settleMs: TURN_SETTLE_MS, onSend: markSent, onResponse:()=>{this.replyReady=true;}, onError:()=>{this.replyReady=false;this.turnEndedAt=undefined;},
+      metrics: this.stats, settleMs: this.settings.turnSettleMs ?? TURN_SETTLE_MS, beforeSendSignal: pending.signal, onSend: ()=>{if(this.pendingTurn===pending)this.pendingTurn=undefined;markSent();}, onResponse:()=>{this.replyReady=true;}, onError:()=>{this.replyReady=false;this.turnEndedAt=undefined;},
     });
   }
 
   private sayGreeting(): void {
-    if (this.greeted || !this.session || this.finished) return;
+    if (!this.greetingAudio || this.greeted || !this.session || this.finished) return;
     this.greeted = true;
     if (!this.greetingAudio.usable) return this.sayGreetingLive();
     this.stats.greetingPrepared = true;
@@ -381,32 +364,14 @@ class LiveKitVoiceCall implements VoiceCall {
     }
   }
 
-  private sayNoticeWhenQuiet(): void {
-    const line = this.pendingNotice;
-    if (line === undefined || !this.session || !this.live || this.finished) return;
-    if (!quietMoment(this.userState, this.agentState)) return;
-    this.pendingNotice = undefined;
-    // A turn whose answer had nothing to say must not time its first audio by this line.
-    this.turnEndedAt = undefined;
-    this.stats.notices += 1;
-    try {
-      this.session.say(line, { allowInterruptions: true, addToChatCtx: false });
-    } catch {
-      this.log.warn('voice_notice_failed', { call_id: this.spec.callId });
-    }
-  }
-
   private watch(session: voice.AgentSession): void {
     const events = voice.AgentSessionEventTypes;
     session.on(events.UserStateChanged, event => {
       this.userState = event.newState;
-      if (event.newState === 'speaking') { this.nativeClips.clear(); this.turnEndedAt=undefined; }
+      if (event.newState === 'speaking') { this.pendingTurn?.abort(); this.pendingTurn=undefined; this.nativeClips.clear(); this.turnEndedAt=undefined; }
       if (event.newState === 'listening' && event.oldState === 'speaking') this.speechEndedAt = event.speechTimestamp ?? event.createdAt;
-      this.sayNoticeWhenQuiet();
     });
     session.on(events.AgentStateChanged, event => {
-      this.agentState = event.newState;
-      this.sayNoticeWhenQuiet();
       if (event.newState !== 'speaking') return;
       const now = Date.now();
       if (this.replyReady && this.turnEndedAt !== undefined) {

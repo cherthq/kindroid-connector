@@ -1,6 +1,6 @@
 import {describe,expect,it} from 'vitest';
 import {llm,VAD,type VADStream} from '@livekit/agents';
-import {createCallStt,quietVoiceLogs,unsentUserTurn} from '../src/voice/session.js';
+import {callTurnHandling,createCallStt,quietVoiceLogs,unsentUserTurn} from '../src/voice/session.js';
 
 class UnstartedVad extends VAD {
  label='test-local-vad';constructor(){super({updateInterval:32});}
@@ -34,5 +34,14 @@ describe('finalized caller-message safeguards with streaming recognition',()=>{
   const chat=new llm.ChatContext(),first=chat.addMessage({role:'user',content:'First completed turn'}),second=chat.addMessage({role:'user',content:'Second completed turn'});
   const sent=new Set([first.id,second.id]);expect(unsentUserTurn(chat,sent)).toBeUndefined();
   const next=chat.addMessage({role:'user',content:'A new turn'});expect(unsentUserTurn(chat,sent)).toEqual({text:'A new turn',ids:[next.id]});
+ });
+});
+
+describe('caller turn timing controls',()=>{
+ it('retains the existing baseline without competing endpoint or speculative message policies',()=>{
+  expect(callTurnHandling({})).toEqual({turnDetection:'vad',endpointing:{minDelay:1200,maxDelay:3000},interruption:{enabled:true,mode:'vad'},preemptiveGeneration:{enabled:false}});
+ });
+ it('changes only the configured silence budget',()=>{
+  const baseline=callTurnHandling({});expect(callTurnHandling({endpointDelayMs:900})).toEqual({...baseline,endpointing:{...baseline.endpointing,minDelay:900}});
  });
 });

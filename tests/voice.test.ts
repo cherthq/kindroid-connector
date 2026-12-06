@@ -13,6 +13,20 @@ describe('voice output',()=>{
   const first=metrics.toRecord().kindroid_first_response_p50_ms;expect(first).toBeGreaterThanOrEqual(0);expect(metrics.toRecord().kindroid_p50_ms).toBeUndefined();await wait(15);
   finish();expect((await reader.read()).value).toBe('Second sentence. ');expect((await reader.read()).value).toBe(flush);expect((await reader.read()).done).toBe(true);expect(metrics.turns).toBe(1);expect(metrics.toRecord().kindroid_first_response_p50_ms).toBe(first);expect(metrics.toRecord().kindroid_p50_ms).toBeGreaterThan(first!);
  });
+ it('ends silently on a provider failure without speaking a connector-written reply',async()=>{
+  const metrics=new CallMetrics();const error=vi.fn();const reader=answerTurn('hello',{metrics,flush,settleMs:0,native:()=>'',onError:error,reply:async function*(){throw new Error('upstream_failure');}}).getReader();
+  expect((await reader.read()).done).toBe(true);expect(error).toHaveBeenCalledOnce();expect(metrics.kindroidErrors).toBe(1);
+ });
+ it('holds a pending message immediately when speech resumes, without waiting for playback interruption',async()=>{
+  const metrics=new CallMetrics(),pending=new AbortController();const reply=vi.fn(async function*(){yield {type:'phrase' as const,text:'Should not send.'};});const onSend=vi.fn();
+  const reader=answerTurn('unfinished',{metrics,flush,settleMs:100,beforeSendSignal:pending.signal,onSend,native:()=>'',reply}).getReader();pending.abort();expect((await reader.read()).done).toBe(true);await wait(110);
+  expect(reply).not.toHaveBeenCalled();expect(onSend).not.toHaveBeenCalled();expect(metrics.heldTurns).toBe(1);
+ });
+ it('does not abort an already dispatched Kin request when the pending-speech guard fires',async()=>{
+  const metrics=new CallMetrics(),pending=new AbortController();let signal:AbortSignal|undefined;let finish!:()=>void;const delayed=new Promise<void>(r=>finish=r);
+  const reader=answerTurn('complete',{metrics,flush,settleMs:0,beforeSendSignal:pending.signal,native:()=>'',reply:async function*(_text,s){signal=s;yield {type:'phrase',text:'First.'};await delayed;yield {type:'phrase',text:'Second.'};}}).getReader();
+  expect((await reader.read()).value).toBe('First. ');pending.abort();expect(signal?.aborted).toBe(false);expect((await reader.read()).value).toBe(flush);finish();expect((await reader.read()).value).toBe('Second. ');expect(metrics.heldTurns).toBe(0);await reader.cancel();
+ });
  it('holds interrupted speech before sending to Kindroid',async()=>{
   const metrics=new CallMetrics();const reply=vi.fn(async function*(){yield {type:'phrase' as const,text:'unused'};});
   const reader=answerTurn('half',{metrics,flush,settleMs:25,native:()=>'',reply}).getReader();await reader.cancel();await wait(35);

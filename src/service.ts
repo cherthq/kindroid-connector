@@ -46,7 +46,7 @@ export function createService(config: Config, store: Store, log: Logger) {
   const directDemo = config.DEMO_BINDING_ID&&config.KINDROID_DEMO_API_KEY&&config.KINDROID_DEMO_KIN_ID
     ? new DirectDemoTransport({store,seal,bindingId:config.DEMO_BINDING_ID,kinId:config.KINDROID_DEMO_KIN_ID,apiKey:config.KINDROID_DEMO_API_KEY}) : undefined;
   const rooms=new LiveKitRooms({url:config.LIVEKIT_URL,apiKey:config.LIVEKIT_API_KEY,apiSecret:config.LIVEKIT_API_SECRET});
-  const voiceSettings={openaiApiKey:config.OPENAI_API_KEY,sttModel:config.VOICE_STT_MODEL,sttStreaming:config.VOICE_STT_STREAMING==='true',ttsModel:config.VOICE_TTS_MODEL,ttsVoice:config.VOICE_TTS_VOICE,thinkingCueMs:0,elevenLabsApiKey:config.ELEVENLABS_API_KEY,elevenLabsModel:config.ELEVENLABS_MODEL};
+  const voiceSettings={openaiApiKey:config.OPENAI_API_KEY,sttModel:config.VOICE_STT_MODEL,sttStreaming:config.VOICE_STT_STREAMING==='true',endpointDelayMs:config.VOICE_ENDPOINT_DELAY_MS,turnSettleMs:config.VOICE_TURN_SETTLE_MS,ttsModel:config.VOICE_TTS_MODEL,ttsVoice:config.VOICE_TTS_VOICE,thinkingCueMs:0,elevenLabsApiKey:config.ELEVENLABS_API_KEY,elevenLabsModel:config.ELEVENLABS_MODEL};
   const voice=new LiveKitVoice(voiceSettings,log);
   const pilotProjects = new Set(config.PILOT_PROJECT_IDS.split(",").map(s=>s.trim()).filter(Boolean));
   const canCall = (b:Binding) => b.kind!=='shared-demo' && callsAllowed(config.CALLS_ENABLED === "true",pilotProjects,b.projectId);

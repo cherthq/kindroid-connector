@@ -21,6 +21,8 @@ const schema=z.object({
  MAX_CALL_SECONDS:z.coerce.number().int().min(30).max(1800).default(300),
  PILOT_PROJECT_IDS:z.string().default(''),
  VOICE_STT_STREAMING:z.enum(['true','false']).default('false'),
+ VOICE_ENDPOINT_DELAY_MS:z.coerce.number().int().min(550).max(3000).default(1200),
+ VOICE_TURN_SETTLE_MS:z.coerce.number().int().min(0).max(1000).default(350),
  VOICE_STT_MODEL:z.string().default('gpt-4o-mini-transcribe'),VOICE_TTS_MODEL:z.string().default('gpt-4o-mini-tts'),VOICE_TTS_VOICE:z.string().default('coral'),
 });
 export type Config=z.infer<typeof schema>;
