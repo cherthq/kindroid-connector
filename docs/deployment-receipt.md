@@ -44,7 +44,11 @@ It handles only the definite routing conflict: the attempted new challenge rolls
 back, the prior route stays intact, and an idempotent refusal receipt allows later
 messages to proceed. The expired guest session reports `phone_already_connected`;
 the runtime displays a clear notice. Eleven real PostgreSQL guest checks passed,
-including conflict preservation and following-event progress. No Vercel app
+including conflict preservation and following-event progress. Final backend source
+`7da9c6b32704d2db819cdad58d85ee5f6210a125` passed control-plane CI
+`47612237360` (including the actual PostgreSQL regression) and hygiene
+`47612237304`; its final change only removes trailing whitespace from the source
+migration. The applied SQL digest above remains the deployment record. No Vercel app
 rebuild was required: the existing deployed application passes this RPC response.
 
 After verifying the retained native anchor and contiguous tail, an audited,
