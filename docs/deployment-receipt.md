@@ -1,18 +1,18 @@
-# Unified guest phone demo release — December 5, 2026
+# Unified guest phone demo release — December 5–6, 2026
 
 The owner explicitly requested the existing test Kin's shared conversation over
 iMessage and FaceTime Audio, without a Chert sign-in for visitors. The root page
 now combines phone onboarding, inline browser chat and expandable personal-Kin
 setup. `/demo` redirects to `/#demo`.
 
-- Runtime source: `497f489fefe5f541e834d89a2463c1b0402a84a3`, pushed; Node 22/24 CI
-  passed (run `47610593042`).
+- Runtime source: `d387f891701da5af9b9b8e8e9730d357ba016279`, pushed; Node 22/24 CI
+  passed (run `47612284081`).
 - Production: https://connector-production-e16ff86e.up.railway.app/
-- Railway deployment: `d3adc625-c01a-446b-8b4c-e33ad9663f2c`.
+- Railway deployment: `53ee3044-0fc8-4f74-85cb-fd68cce1a413`.
 - Flags: setup, messaging, shared demo and `DEMO_PHONE_ENABLED=true`. General
   customer `CALLS_ENABLED=false`, `OUTBOUND_ENABLED=false`, empty pilot allowlist.
 - The previous holder was stopped before replacement; PostgreSQL remains schema 2.
-- All 350 local checks passed without skips: 70 proof tests and 280 Vitest tests,
+- All 358 local checks passed without skips: 70 proof tests and 288 Vitest tests,
   including nine isolated real PostgreSQL checks. Syntax, typecheck and build passed.
 - Guest phone verification, scoped message/call authorization, independent holder
   ownership, uncertain-turn handling, replay/cancellation, durable shared provider
@@ -23,6 +23,63 @@ setup. `/demo` redirects to `/#demo`.
   demo session button. Call Kin appears enabled only after phone verification,
   server/relay readiness and an available Kin conversation. No guest capability is
   returned to the browser; it stays encrypted in the server store.
+
+## Physical-test failure and targeted recovery — December 6
+
+The owner reported no response to a Delivered hello text. Read-only evidence
+matched the exact native incoming event on the authoritative receiving Mac to
+an existing route for the same sender in Chert Internal Testing. A rollback-only
+SQL diagnostic confirmed `shared_recipient_conflict`; this deterministic refusal
+had stalled shared catch-up at event 620, ahead of the new hello at 621.
+
+The owner explicitly approved switching only their phone to Leilani. A guarded
+transaction checked exact sender evidence, owner/admin authority and zero active
+calls, then used the existing recipient-revocation operation on that one prior
+challenge. Other users and projects were unchanged; no new proof was fabricated.
+
+Backend source `8c667b4f5f18597c6251b01df1616d8537da112c` adds migration
+`20261206051115_kindroid_guest_conflict_receipt`, SHA-256
+`4c44798181b216c26c3b7024c769d0128032a45d08d16ff291824eb1e70918d4`.
+It handles only the definite routing conflict: the attempted new challenge rolls
+back, the prior route stays intact, and an idempotent refusal receipt allows later
+messages to proceed. The expired guest session reports `phone_already_connected`;
+the runtime displays a clear notice. Eleven real PostgreSQL guest checks passed,
+including conflict preservation and following-event progress. No Vercel app
+rebuild was required: the existing deployed application passes this RPC response.
+
+After verifying the retained native anchor and contiguous tail, an audited,
+bounded freshness recovery temporarily raised this line's maximum poll gap from
+600 to 1,800 seconds. The authenticated scheduled poll advanced 620 → 621 at
+05:13:18 UTC (12:13:18 a.m. Eastern). The normal 600-second limit was immediately
+restored; the error is cleared. No cursor reset, skipped event or extended hello
+proof was used.
+
+The replacement runtime is SUCCESS; health/readiness, guest start/poll/end and
+negative HTTP checks pass again, and relay generation 2 is active. The owner was
+asked to refresh and send a fresh hello, then test chat and FaceTime. Acceptance
+remains pending until a successful physical reply/call is observed or reported.
+
+## Physical chat confirmation and call-deadline repair
+
+The fresh signed hello verified the phone at 05:13:53 UTC and the backend recorded
+its confirmation as sent. The owner then confirmed “chat works”; one actual
+scoped incoming chat and sent reply were observed in backend records.
+
+The first admitted FaceTime Audio call did not connect. Production logs recorded
+`connector_session_expiry_invalid` (HTTP 422) on the accept decision, followed by
+`webhook_timeout_declined`. The runtime clipped its local CallRecord deadline but
+not the serialized acceptance/room deadline to the guest's authoritative expiry.
+The relay's transit reserve could make that request roughly 250 ms too long even
+without clock skew.
+
+The deployed fix clips the acceptance and room expiry to both backend deadlines.
+Seven regression cases cover serialized decisions, room expiry, replay, short
+guest lifetime, positive/negative clock skew, and unchanged normal customer
+behavior. All 358 checks and Node 22/24 CI pass on the final runtime source. The
+old holder was stopped after verifying zero active calls; the replacement serves
+HTTP 200 health/readiness with relay generation 5 active. The owner was asked to
+retry Call Kin using the existing verified session. Audible audio acceptance is
+pending that retry; no successful call is claimed here.
 
 ## Backend and finite allocation
 
@@ -63,8 +120,10 @@ session end, and no capability leakage. Foreign Origin rejects 403; arbitrary
 session/phone input rejects 400. Chrome exercised real guest start/check/end,
 observed the correct iMessage link and disabled Call Kin before verification,
 and checked the 390-pixel mobile layout with no JavaScript errors. No physical
-message or call was sent by these checks. The owner has been asked to perform the
-iPhone text-and-audio test; no answer is claimed here.
+message or call was sent by these checks. The owner subsequently reported no response to the hello text. The exact hello
+was confirmed Delivered in Messages and received by the authoritative Mac as an
+inbound iMessage from a phone identity. No guest proof was created. The confirmed routing conflict and targeted recovery are recorded above.
+The subsequent physical text reply succeeded; audible calling is still pending.
 
 The backend passed 15 guest and ten existing-onboarding public-host smokes after
 the combined promotion. The root client's separate preflight then exposed the
@@ -82,9 +141,9 @@ is not implemented in this release. Absence of Kindroid OAuth does not itself
 require Chert sign-in.
 
 Production voice remains OpenAI; the supplied ElevenLabs key lacks the required
-`text_to_speech` permission. Tavus video remains Coming soon. Physical hello text,
-actual iMessage response and audible FaceTime quality/latency still require the
-owner's iPhone test. API and automated checks do not substitute for that test.
+`text_to_speech` permission. Tavus video remains Coming soon. Physical hello verification and iMessage chat were confirmed after recovery.
+Audible FaceTime quality/latency still require the owner's successful retry; API
+and automated checks do not substitute for that test.
 
 # Historical browser demo and hello-code messaging release — December 5–6, 2026
 
