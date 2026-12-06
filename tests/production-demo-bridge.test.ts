@@ -107,20 +107,32 @@ describe('shared demo message and call transport',()=>{
   await new Promise(r=>setImmediate(r));expect(f.fetcher).toHaveBeenCalledOnce();body.enqueue(new TextEncoder().encode('First answer.'));body.close();
   expect(await next).toEqual([{type:'phrase',text:'Second answer.'}]);expect(f.fetcher).toHaveBeenCalledTimes(2);
  });
- it('blocks uncertain calls across restart until an explicit expired-turn reconciliation',async()=>{
+ it('keeps an uncertain call turn as a record without resending it or blocking the next turn',async()=>{
   const f=await fixture(async()=>{throw new Error('unknown upstream outcome');});const callId=await f.reserve();const id=randomUUID();
   await expect(collect(f.transport.streamCallTurn(f.bindingId,callId,id,'Question'))).rejects.toThrow('transport_error');
   const restarted=new DirectDemoTransport(f.options);closing.push(()=>restarted.close());await restarted.recover();
   expect((await f.store.get<DirectTurn>('turns',id))?.state).toBe('uncertain');
-  await expect(collect(restarted.streamCallTurn(f.bindingId,callId,randomUUID(),'New'))).rejects.toThrow('turn_requires_reconciliation');
-  f.advance(121_000);const apps=new TurnService({store:f.store,seal:f.seal,now:f.options.now});await apps.reconcile(f.bindingId,id);await apps.close();
-  expect((await f.store.get<CallRecord>('calls',callId))?.kindroidTurnId).toBeUndefined();expect(f.fetcher).toHaveBeenCalledOnce();
+  expect((await f.store.get<Binding>('bindings',f.bindingId))?.kindroidBlockedTurnId).toBeUndefined();
+  expect((await f.store.get<CallRecord>('calls',callId))?.kindroidTurnId).toBeUndefined();
+  // The old turn is never sent again; only the new question reaches the provider.
+  await expect(collect(restarted.streamCallTurn(f.bindingId,callId,id,'Question'))).rejects.toThrow();
+  expect(f.fetcher).toHaveBeenCalledOnce();
+  // A new question is admitted rather than refused as turn_requires_reconciliation.
+  await expect(collect(restarted.streamCallTurn(f.bindingId,callId,randomUUID(),'New'))).rejects.toThrow('transport_error');
+  expect(f.fetcher).toHaveBeenCalledTimes(2);
+ });
+ it('releases a block that an earlier release left on a finished turn',async()=>{
+  const f=await fixture();const id=randomUUID();
+  await f.store.put<DirectTurn>('turns',{id,bindingId:f.bindingId,purpose:'message',transport:'direct-demo',state:'uncertain',createdAt:0,expiresAt:1,requestDigest:'digest',characters:0});
+  await f.store.mutate<Binding>('bindings',f.bindingId,b=>({...b,kindroidBlockedTurnId:id}));
+  await f.transport.recover();expect((await f.store.get<Binding>('bindings',f.bindingId))?.kindroidBlockedTurnId).toBeUndefined();
+  expect((await f.store.get<DirectTurn>('turns',id))?.state).toBe('uncertain');expect(f.fetcher).not.toHaveBeenCalled();
  });
  it('recovers an interrupted running journal without any provider resend',async()=>{
   const f=await fixture();const callId=await f.reserve();const id=randomUUID();
   await f.store.put<DirectTurn>('turns',{id,bindingId:f.bindingId,callId,purpose:'call',transport:'direct-demo',state:'running',createdAt:0,expiresAt:1,requestDigest:'digest',characters:0});
   await f.store.mutate<Binding>('bindings',f.bindingId,b=>({...b,kindroidBlockedTurnId:id}));await f.store.mutate<CallRecord>('calls',callId,c=>({...c,kindroidTurnId:id}));
-  await f.transport.recover();expect((await f.store.get<DirectTurn>('turns',id))?.state).toBe('uncertain');expect((await f.store.get<Binding>('bindings',f.bindingId))?.kindroidBlockedTurnId).toBe(id);expect(f.fetcher).not.toHaveBeenCalled();
+  await f.transport.recover();expect((await f.store.get<DirectTurn>('turns',id))?.state).toBe('uncertain');expect((await f.store.get<Binding>('bindings',f.bindingId))?.kindroidBlockedTurnId).toBeUndefined();expect(f.fetcher).not.toHaveBeenCalled();
  });
  it('selects the direct transport only for the configured demo binding',async()=>{
   const f=await fixture();const apps:ConversationTransport={stream:vi.fn(async function*(){yield {type:'phrase' as const,text:'Private app'};}),streamMessage:vi.fn(async function*(){yield {type:'phrase' as const,text:'Private message'};}),messageResult:vi.fn(async()=>undefined),cancelCall:vi.fn(async()=>{})};

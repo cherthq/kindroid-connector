@@ -9,6 +9,7 @@ import { PreparedSpeech, speakPrepared } from './prepared.js';
 import { StreamingSpeech, type SpeechTransport } from './tts.js';
 import { createSpeechTransport, resolveVoice, type ConnectorVoiceSettings, type ResolvedVoice } from './provider.js';
 import { answerTurn, nativeMarker, type VoiceReply } from './turn.js';
+import { arrivalCue } from './cue.js';
 import { nativeAudio } from './native.js';
 
 /**
@@ -20,7 +21,8 @@ import { nativeAudio } from './native.js';
  * session only runs `llmNode` when it has a model of the `llm.LLM` kind (with none it drops every finished turn), so it
  * gets a stand-in model that is never called, and the agent's `llmNode` does the Kindroid turn instead.
  *
- * Production calls speak only Kindroid replies. An explicit diagnostic greeting remains available to isolated audio tests.
+ * Production calls speak only Kindroid replies, after a short word-free connect chime. An explicit diagnostic greeting
+ * remains available to isolated audio tests.
  */
 
 export interface VoiceCallSpec {
@@ -243,7 +245,8 @@ class LiveKitVoiceCall implements VoiceCall {
   }
 
   greet(): void {
-    if (!this.greetingAudio || this.greetAskedAt !== undefined || this.finished) return;
+    // With no greeting text a word-free chime still plays, so the Mac hears agent audio in time.
+    if (this.greetAskedAt !== undefined || this.finished) return;
     this.greetAskedAt = Date.now();
     if (this.live) this.sayGreeting();
   }
@@ -342,8 +345,9 @@ class LiveKitVoiceCall implements VoiceCall {
   }
 
   private sayGreeting(): void {
-    if (!this.greetingAudio || this.greeted || !this.session || this.finished) return;
+    if (this.greeted || !this.session || this.finished) return;
     this.greeted = true;
+    if (!this.greetingAudio) return this.speakGreeting(arrivalCue(), '');
     if (!this.greetingAudio.usable) return this.sayGreetingLive();
     this.stats.greetingPrepared = true;
     // When its making fails before a frame played, the greeting is made again, live.
@@ -355,10 +359,10 @@ class LiveKitVoiceCall implements VoiceCall {
     this.speakGreeting(undefined);
   }
 
-  private speakGreeting(audio: ReturnType<PreparedSpeech['stream']> | undefined): void {
+  private speakGreeting(audio: ReturnType<PreparedSpeech['stream']> | ReturnType<typeof arrivalCue> | undefined, text = this.spec.greeting): void {
     if (!this.session || this.finished) return;
     try {
-      this.session.say(this.spec.greeting, { ...(audio ? { audio } : {}), allowInterruptions: true, addToChatCtx: false });
+      this.session.say(text, { ...(audio ? { audio } : {}), allowInterruptions: true, addToChatCtx: false });
     } catch {
       this.log.warn('voice_greeting_failed', { call_id: this.spec.callId });
     }
