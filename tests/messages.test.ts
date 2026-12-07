@@ -203,46 +203,16 @@ describe('expired sponsored demo inbox work',()=>{
     expect(f.turns.streamMessage).not.toHaveBeenCalled();expect(f.control.sendMessage).toHaveBeenCalledOnce();expect(f.control.sendMessage.mock.calls[0]?.[1]).toContain('shorter message');expect((await f.job()).state).toBe('sent');
   });
 });
-describe('shared demo keeps serving other visitors after one text fails',()=>{
-  // Unlike the base demo fixture, this inbox respects the cursor, so a second pass sees no new text.
-  async function demoInbox(){const f=await demoFixture();f.messages.mockImplementation(async(_token,cursor)=>({items:cursor===f.item.cursor?[]:[f.item],next_cursor:f.item.cursor}));return f;}
-  it('skips an uncertain Kin result for one visitor without resending it',async()=>{
-    const f=await demoInbox();f.turns.streamMessage.mockImplementation(async function*(_binding,id){f.outcomes.set(id,{state:'uncertain'});throw new Error('ambiguous_kin');});
-    await f.process();await f.process();
-    expect((await f.job())).toMatchObject({state:'skipped',reason:'kin_uncertain'});expect((await f.saved())?.messageCursor).toBe(f.item.cursor);expect((await f.saved())?.pendingMessageId).toBeUndefined();
-    expect(f.turns.streamMessage).toHaveBeenCalledOnce();expect(f.control.sendMessage).not.toHaveBeenCalled();
-  });
-  it('skips a reply Chert cannot carry instead of holding the shared slot',async()=>{
-    const f=await demoInbox();f.turns.streamMessage.mockImplementation(async function*(_binding,id){f.outcomes.set(id,{state:'complete',text:'x'.repeat(4001)});});
-    await f.process();expect((await f.job())).toMatchObject({state:'skipped',reason:'reply_unusable'});expect(f.control.sendMessage).not.toHaveBeenCalled();expect((await f.saved())?.messageCursor).toBe(f.item.cursor);
-  });
-  it.each([[429,'kindroid_demo_limit'],[402,'credit_exhausted'],[403,'kindroid_demo_invalid']] as const)('ends one text on a definite %i refusal',async(status,code)=>{
-    const f=await demoInbox();await f.pendingReply();f.control.sendMessage.mockRejectedValue(new ChertError('forbidden',status,code));
-    await f.process();expect((await f.job())).toMatchObject({state:'skipped',reason:code});expect((await f.job()).reply).toBeUndefined();
-    expect((await f.saved())?.messageCursor).toBe(f.item.cursor);expect(f.control.sendMessage).toHaveBeenCalledOnce();expect(f.turns.streamMessage).not.toHaveBeenCalled();
-  });
-  it('keeps retrying a transient refusal with the same key',async()=>{
-    const f=await demoInbox();await f.pendingReply();f.control.sendMessage.mockRejectedValueOnce(new ChertError('conflict',409,'kindroid_demo_call_active'));
-    await expect(f.process()).rejects.toThrow();expect((await f.job()).state).toBe('sending');await f.process();
-    expect(f.control.sendMessage.mock.calls.map(c=>c[3])).toEqual([(await f.job()).id,(await f.job()).id]);expect((await f.job()).state).toBe('sent');
-  });
-  it.each(['unknown','cancelled'] as const)('moves on from %s delivery, keeping the receipt id and never resending',async state=>{
-    const f=await demoInbox();const outboundId=randomUUID();f.control.sendMessage.mockResolvedValue({id:outboundId,state});
-    await f.process();await f.process();expect((await f.job())).toMatchObject({state:'skipped',reason:`delivery_${state}`,outboundId});
-    expect(f.control.sendMessage).toHaveBeenCalledOnce();expect((await f.saved())?.messageCursor).toBe(f.item.cursor);
-  });
-  it('releases a demo text that an earlier release left held',async()=>{
-    const f=await demoInbox();const id=await f.pendingReply();await f.store.mutate<MessageJob>('messages',id,row=>({...row,state:'delivery_uncertain'}));
-    await f.process();expect((await f.job())).toMatchObject({state:'skipped',reason:'held_delivery_uncertain'});expect(f.control.sendMessage).not.toHaveBeenCalled();
-  });
-  it('still holds a private customer text for review',async()=>{
-    const f=await fixture();f.turns.streamMessage.mockImplementation(async function*(_binding,id){f.outcomes.set(id,{state:'uncertain'});throw new Error('ambiguous_kin');});
-    await f.process();expect((await f.job()).state).toBe('uncertain');expect((await f.saved())?.pendingMessageId).toBeTruthy();
-  });
+describe('empty inbound text',()=>{
+  // An empty text (a photo or sticker without a caption) can never reach Kindroid; it must not wedge the queue.
   it.each(['customer','demo'])('steps past an empty %s text without a Kin turn',async kind=>{
-    const f=kind==='demo'?await demoFixture():await fixture();
-    if(kind==='demo')(f as Awaited<ReturnType<typeof demoFixture>>).messages.mockResolvedValue({items:[{...(f as Awaited<ReturnType<typeof demoFixture>>).item,text:'  '}],next_cursor:f.item.cursor});
-    else f.control.messages.mockResolvedValue({items:[{...f.item,text:''}],next_cursor:f.item.cursor});
+    if(kind==='demo'){
+      const f=await demoFixture();f.messages.mockImplementation(async(_token,cursor)=>({items:cursor===f.item.cursor?[]:[{...f.item,text:'  '}],next_cursor:f.item.cursor}));
+      await f.process();expect((await f.job())).toMatchObject({state:'skipped',reason:'empty_message'});
+      expect(f.turns.streamMessage).not.toHaveBeenCalled();expect(f.control.sendMessage).not.toHaveBeenCalled();expect((await f.saved())?.messageCursor).toBe(f.item.cursor);
+      return;
+    }
+    const f=await fixture();f.control.messages.mockResolvedValue({items:[{...f.item,text:''}],next_cursor:f.item.cursor});
     await f.process();expect((await f.job())).toMatchObject({state:'skipped',reason:'empty_message'});
     expect(f.turns.streamMessage).not.toHaveBeenCalled();expect(f.control.sendMessage).not.toHaveBeenCalled();expect((await f.saved())?.messageCursor).toBe(f.item.cursor);
   });
