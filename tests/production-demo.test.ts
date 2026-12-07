@@ -117,22 +117,3 @@ describe('bounded shared public demo',()=>{
   expect(result).toContain('message_already_processed');expect(f.network).toHaveBeenCalledOnce();
  });
 });
-describe('per-visitor browser limits',()=>{
- async function keyed(){
-  const f=await fixture(true);let clock=Date.now();
-  const app=new KindroidDemo({enabled:true,bindingId:f.bindingId,publicOrigin:origin,store:f.store,turns:f.turns,now:()=>clock,clientKey:c=>c.req.header('x-real-ip')??''}).routes();
-  const post=(ip:string)=>app.request(origin+'/api/demo/chat',{method:'POST',headers:{origin,'content-type':'application/json','x-real-ip':ip},body:JSON.stringify({requestId:randomUUID(),message:'Hello demo'})});
-  return {...f,post,advance:(ms:number)=>{clock+=ms;}};
- }
- it('gives each visitor their own minute bucket instead of one shared bucket',async()=>{
-  const f=await keyed();for(let i=0;i<3;i++){const r=await f.post('198.51.100.1');expect(r.status).toBe(200);await r.text();}
-  expect((await f.post('198.51.100.1')).status).toBe(429);
-  const other=await f.post('198.51.100.2');expect(other.status).toBe(200);await other.text();
- });
- it('caps one visitor at 20 messages a day so the shared 60 stays available to others',async()=>{
-  const f=await keyed();
-  for(let i=0;i<20;i++){f.advance(61_000);const r=await f.post('198.51.100.7');expect(r.status).toBe(200);await r.text();}
-  f.advance(61_000);expect((await f.post('198.51.100.7')).status).toBe(429);
-  const other=await f.post('198.51.100.8');expect(other.status).toBe(200);await other.text();
- });
-});

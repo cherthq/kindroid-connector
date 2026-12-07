@@ -11,14 +11,10 @@ export interface DemoOptions {
   publicOrigin: string;
   store: Store;
   turns: Pick<TurnService, 'streamMessage' | 'messageResult'> & {isReady?:(bindingId:string)=>Promise<boolean>};
-  /**
-   * Peer identity for per-visitor limits. Railway's edge overwrites X-Real-IP on public traffic,
-   * so it is server-derived there; the global minute and day caps stay as the backstop.
-   */
+  /** Use a server-derived peer identity, never an untrusted forwarding header. */
   clientKey?: (context: Context) => string;
   now?: () => number;
 }
-const UNKNOWN_PEER = createHash('sha256').update('unknown-peer').digest('hex');
 const input = z.object({ requestId: z.string().uuid(), message: z.string().trim().min(1).max(1000) }).strict();
 const publicErrors = new Set(['rate_limited','subscription','authentication','message_already_processed','message_requires_reconciliation','turn_requires_reconciliation','message_conflict']);
 const safeError = (error: unknown) => error instanceof KindroidTurnError && publicErrors.has(error.code) ? error.code : 'demo_unavailable';
@@ -27,8 +23,6 @@ const safeError = (error: unknown) => error instanceof KindroidTurnError && publ
 export class KindroidDemo {
   private active = false;
   private readonly clients = new Map<string, number[]>();
-  /** Per-visitor daily use, so one visitor cannot spend the shared 60-a-day budget alone. */
-  private readonly daily = new Map<string, number[]>();
   private readonly now: () => number;
   constructor(private readonly options: DemoOptions) {
     this.now = options.now ?? Date.now;
@@ -62,14 +56,11 @@ export class KindroidDemo {
         // The durable journal keeps provider spend limits across process restarts.
         const recent=(await this.options.store.list<TurnRecord>('turns')).filter(t=>t.bindingId===this.options.bindingId&&t.purpose==='message'&&t.createdAt>now-86400_000);
         if(recent.length>=60||recent.filter(t=>t.createdAt>now-60_000).length>=6){this.active=false;return c.json({error:'rate_limited'},429);}
-        const key=createHash('sha256').update(this.options.clientKey?.(c)||'unknown-peer').digest('hex');
+        const key=createHash('sha256').update(this.options.clientKey?.(c)??'unknown-peer').digest('hex');
         for(const [stored,times] of this.clients)if(!times.some(t=>t>now-60_000))this.clients.delete(stored);
         const times=(this.clients.get(key)??[]).filter(t=>t>now-60_000);
         if(times.length>=3||(!this.clients.has(key)&&this.clients.size>=2000)){this.active=false;return c.json({error:'rate_limited'},429);}
-        for(const [stored,days] of this.daily)if(!days.some(t=>t>now-86400_000))this.daily.delete(stored);
-        const days=(this.daily.get(key)??[]).filter(t=>t>now-86400_000);
-        if(key!==UNKNOWN_PEER&&(days.length>=20||(!this.daily.has(key)&&this.daily.size>=5000))){this.active=false;return c.json({error:'rate_limited'},429);}
-        this.clients.set(key,[...times,now]);if(key!==UNKNOWN_PEER)this.daily.set(key,[...days,now]);
+        this.clients.set(key,[...times,now]);
       }catch{this.active=false;return c.json({error:'demo_unavailable'},503);}
       const abort=new AbortController();
       const onAbort=()=>abort.abort();c.req.raw.signal.addEventListener('abort',onAbort,{once:true});

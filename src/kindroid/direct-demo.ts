@@ -124,10 +124,7 @@ export class DirectDemoTransport {
   const known=await this.options.store.get<DirectTurn>('turns',id);assert(known?.transport==='direct-demo'&&known.bindingId===this.options.bindingId,'turn_unavailable');
   await this.options.store.transaction(this.keys(id,known.callId),tx=>{
    const row=tx.get<DirectTurn>('turns',id);assert(row?.state==='running','turn_unavailable');row.state=state;row.endedAt=this.now();row.errorCode=code;tx.put('turns',row);
-   // The shared demo talks to one owner test Kin, so a possible duplicate Kin message costs
-   // little, while a binding-wide hold silenced iMessage, calls and browser chat for every
-   // visitor until an operator acted. The uncertain turn row stays as the audit record.
-   {const b=tx.get<Binding>('bindings',this.options.bindingId);if(b?.kindroidBlockedTurnId===id){delete b.kindroidBlockedTurnId;tx.put('bindings',b);}if(row.callId){const call=tx.get<CallRecord>('calls',row.callId);if(call?.kindroidTurnId===id){delete call.kindroidTurnId;tx.put('calls',call);}}}
+   if(state!=='uncertain'){const b=tx.get<Binding>('bindings',this.options.bindingId);if(b?.kindroidBlockedTurnId===id){delete b.kindroidBlockedTurnId;tx.put('bindings',b);}if(row.callId){const call=tx.get<CallRecord>('calls',row.callId);if(call?.kindroidTurnId===id){delete call.kindroidTurnId;tx.put('calls',call);}}}
   });
  }
  /** Stop playback immediately; draining a submitted provider request prevents uncertain retries. */
@@ -137,14 +134,6 @@ export class DirectDemoTransport {
   const id=call.kindroidTurnId;
   await this.options.store.transaction(this.keys(id,callId),tx=>{const row=tx.get<DirectTurn>('turns',id);if(row?.transport==='direct-demo'&&row.callId===callId&&row.state==='running'){row.playbackCancelled=true;tx.put('turns',row);}});
  }
- async recover(){
-  for(const row of await this.options.store.list<DirectTurn>('turns'))if(row.transport==='direct-demo'&&row.bindingId===this.options.bindingId&&row.state==='running')await this.finish(row.id,'uncertain','restart_requires_reconciliation');
-  // Release a block left by an earlier release on a turn that is no longer running.
-  const b=await this.options.store.get<Binding>('bindings',this.options.bindingId);const blocked=b?.kindroidBlockedTurnId;if(!blocked)return;
-  await this.options.store.transaction([{collection:'bindings',id:this.options.bindingId},{collection:'turns',id:blocked}],tx=>{
-   const binding=tx.get<Binding>('bindings',this.options.bindingId);const row=tx.get<DirectTurn>('turns',blocked);
-   if(binding?.kindroidBlockedTurnId===blocked&&row?.transport==='direct-demo'&&row.state!=='running'){delete binding.kindroidBlockedTurnId;tx.put('bindings',binding);}
-  });
- }
+ async recover(){for(const row of await this.options.store.list<DirectTurn>('turns'))if(row.transport==='direct-demo'&&row.bindingId===this.options.bindingId&&row.state==='running')await this.finish(row.id,'uncertain','restart_requires_reconciliation');}
  async close(){this.closing=true;await Promise.all([...this.admissions]);const pending=[...this.running.values()];for(const p of pending){p.detach();p.abort.abort();}await Promise.all(pending.map(p=>p.work));}
 }

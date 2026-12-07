@@ -48,13 +48,12 @@ export class Messages {
    });
    if(!job)return;
    if(this.demoBindingId&&item.state==='cancelled'){await this.skip(job,'guest_session_ended');return;}
-   // A photo or sticker without a caption arrives as empty text. It can never become a Kin
-   // turn, so a held job would wedge the queue; step past it without contacting Kindroid.
+   // A photo or sticker without a caption arrives as empty text. It never reaches Kindroid
+   // (the transport refuses it) and message:reconcile cannot resolve a job with no turn, so
+   // step past it here; nothing was sent, so nothing can be duplicated.
    if(!item.text.trim()){await this.passOver(job,'empty_message');return;}
    if(this.demoBindingId&&item.text.length>4000)job=await this.store.mutate<MessageJob>('messages',job.id,row=>({...row,reply:this.seal.seal('Please send a shorter message (up to 4,000 characters) so Leilani can reply.',fieldAad(row.id,'reply')),state:'sending'}));
   }
-  // A demo text held by an earlier release would otherwise keep the shared slot forever.
-  if(this.demoBindingId&&job.bindingId===bindingId&&job.generation===b.pairingGeneration&&['failed','delivery_uncertain'].includes(job.state)){await this.skip(job,`held_${job.state}`);return;}
   if(job.bindingId!==bindingId||job.generation!==b.pairingGeneration||['sent','skipped','failed','delivery_uncertain'].includes(job.state))return;
   if(!job.reply){
    let result=await this.turns.messageResult(bindingId,job.id);
@@ -73,17 +72,12 @@ export class Messages {
    }
    if(!result||result.state==='pending')return;
    if(result.state!=='complete'){
-    // The shared demo serves every visitor through one job slot; never resend, but end only this text.
-    if(this.demoBindingId){await this.skip(job,result.state==='uncertain'?'kin_uncertain':'kin_failed');return;}
     this.log.warn('message_held',{binding_id:bindingId,state:result.state});
     await this.store.mutate<MessageJob>('messages',job.id,row=>({...row,state:result!.state==='uncertain'?'uncertain':'failed'}));
     // Leave the cursor and job in place. An operator must reconcile an ambiguous upstream send.
     return;
    }
-   if(!result.text.trim()||result.text.length>4000){
-    if(this.demoBindingId){await this.skip(job,'reply_unusable');return;}
-    this.log.warn('message_held',{binding_id:bindingId,reason:'reply_unusable'});
-    await this.store.mutate<MessageJob>('messages',job.id,row=>({...row,state:'failed'}));return;}
+   if(!result.text.trim()||result.text.length>4000){this.log.warn('message_held',{binding_id:bindingId,reason:'reply_unusable'});await this.store.mutate<MessageJob>('messages',job.id,row=>({...row,state:'failed'}));return;}
    job=await this.store.mutate<MessageJob>('messages',job.id,row=>({...row,reply:this.seal.seal(result.text,fieldAad(row.id,'reply')),state:'sending'}));
   }
   b=await this.store.get<Binding>('bindings',bindingId);
@@ -93,19 +87,10 @@ export class Messages {
   if(!this.eligible(b)||b.pairingGeneration!==job.generation||signal.aborted||this.stopped||(await this.store.openCalls<CallRecord>()).some(c=>c.bindingId===bindingId))return;
   let delivery;
   try{delivery=await this.setup.control.sendMessage(token,this.seal.open(job.reply!,fieldAad(job.id,'reply')),job.inboundId,job.id);}
-  catch(error){
-   if(this.demoBindingId&&error instanceof ChertError&&error.status===410&&error.code==='kindroid_demo_session_expired'){await this.skip(job,'guest_session_ended');return;}
-   // A guest's daily reply limit, a refused guest or spent sponsor credit will not clear on retry;
-   // retrying them held every other visitor's text behind this one.
-   if(this.demoBindingId&&error instanceof ChertError&&(error.status===402||(error.status===429&&error.code==='kindroid_demo_limit')||(error.status===403&&error.code==='kindroid_demo_invalid'))){await this.skip(job,error.code??'chert_refused');return;}
-   throw error;}
+  catch(error){if(this.demoBindingId&&error instanceof ChertError&&error.status===410&&error.code==='kindroid_demo_session_expired'){await this.skip(job,'guest_session_ended');return;}throw error;}
   if(delivery.state!=='sent'){
+    if(delivery.state==='unknown'||delivery.state==='cancelled')this.log.warn('message_held',{binding_id:bindingId,state:`delivery_${delivery.state}`});
     await this.store.mutate<MessageJob>('messages',job.id,row=>({...row,outboundId:delivery.id,state:delivery.state==='unknown'?'delivery_uncertain':delivery.state==='cancelled'?'failed':'sending'}));
-    if(delivery.state==='unknown'||delivery.state==='cancelled'){
-     // On the demo the receipt id is kept for audit and the slot moves on; nothing is resent.
-     if(this.demoBindingId){await this.skip({...job,outboundId:delivery.id},`delivery_${delivery.state}`);return;}
-     this.log.warn('message_held',{binding_id:bindingId,state:`delivery_${delivery.state}`});
-    }
     return;
   }
   await this.store.transaction([{collection:'bindings',id:bindingId},{collection:'messages',id:job.id},{collection:'turns',id:job.id}],tx=>{
@@ -120,11 +105,10 @@ export class Messages {
   await this.store.transaction([{collection:'bindings',id:job.bindingId},{collection:'messages',id:job.id},{collection:'turns',id:job.id}],tx=>{
    const b=tx.get<Binding>('bindings',job.bindingId);const row=tx.get<MessageJob>('messages',job.id);
    if(!b||!row||b.id!==this.demoBindingId||b.kind!=='shared-demo'||b.pendingMessageId!==row.id||b.pairingGeneration!==row.generation)return;
-   row.state='skipped';row.text='';delete row.reply;row.resolution={action:'skip',at:Date.now()};row.reason=reason;if(job.outboundId)row.outboundId=job.outboundId;tx.put('messages',row);
+   row.state='skipped';row.text='';delete row.reply;row.resolution={action:'skip',at:Date.now()};row.reason=reason;tx.put('messages',row);
    const turn=tx.get<TurnRecord>('turns',row.id);if(turn?.bindingId===b.id&&turn.transport==='direct-demo'&&turn.state==='complete'){delete turn.reply;tx.put('turns',turn);}
    b.messageCursor=row.cursor;delete b.pendingMessageId;tx.put('bindings',b);
   });
-  this.log.info('message_skipped',{binding_id:job.bindingId,reason});
  }
  /** Steps past a job that never reached the Kin. Safe for any binding: there is nothing to resend. */
  private async passOver(job:MessageJob,reason:string){
