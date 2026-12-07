@@ -82,9 +82,7 @@ export function createService(config: Config, store: Store, log: Logger) {
   const phoneDemo=config.DEMO_ENABLED==='true'&&config.DEMO_PHONE_ENABLED==='true'&&directDemo&&config.DEMO_BINDING_ID?new PhoneDemo({bindingId:config.DEMO_BINDING_ID,control:new DemoControl(config.CHERT_ORIGIN,config.CHERT_KINDROID_CLIENT_SECRET),store,seal,log,rooms,voice,turns:directDemo,relayOrigin:config.CHERT_RELAY_ORIGIN}):undefined;
   const appRoutes=turns.appRoutes();
   appRoutes.route('/',new KindroidDemo({enabled:config.DEMO_ENABLED==='true',bindingId:config.DEMO_BINDING_ID,
-    publicOrigin:config.PUBLIC_ORIGIN,store,turns:directDemo??turns,
-    // Without a per-visitor key every browser visitor shared one 3-a-minute bucket.
-    clientKey:c=>(c.req.header('x-real-ip')??'').trim().slice(0,64)}).routes());
+    publicOrigin:config.PUBLIC_ORIGIN,store,turns:directDemo??turns}).routes());
   appRoutes.post('/v1/callbacks',bodyLimit({maxSize:4096}),async c=>{
     if(c.req.header('origin'))return c.json({error:'browser_origin_not_allowed'},403);
     try{
